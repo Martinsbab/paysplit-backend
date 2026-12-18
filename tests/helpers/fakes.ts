@@ -35,9 +35,11 @@ export class FakePaymentProvider implements PaymentProvider {
   incoming = new Map<string, IncomingPayment>();
   transfers = new Map<string, PaymentTransferResult & { amount?: bigint; failureReason?: string }>();
   transferBehavior: TransferBehavior = 'pending';
+  verifyError: Error | null = null;
   resolveCalls = 0;
   transferCalls = 0;
   private readonly signatureVerifier: HePaidAdapter;
+  private readonly runId = `${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
   private seq = 0;
 
   constructor(private readonly config: AppConfig) {
@@ -46,7 +48,9 @@ export class FakePaymentProvider implements PaymentProvider {
 
   private nextId(prefix: string): string {
     this.seq += 1;
-    return `${prefix}_${this.seq.toString().padStart(6, '0')}`;
+    // Include a per-instance run id so repeated demo/test runs never reuse
+    // provider ids that are already present in a persistent database.
+    return `${prefix}_${this.runId}_${this.seq.toString().padStart(6, '0')}`;
   }
 
   async createCollectionAccount(input: CreateCollectionAccountInput): Promise<CollectionAccountResult> {
@@ -70,9 +74,20 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   async verifyIncomingPayment(reference: string): Promise<IncomingPayment> {
+    if (this.verifyError) throw this.verifyError;
     const payment = this.incoming.get(reference);
     if (!payment) {
-      return { found: false, reference, status: 'NotFound', amount: 0n, amountPaid: 0n, currency: 'NGN' };
+      return {
+        found: false,
+        reference,
+        status: 'NotFound',
+        amount: 0n,
+        amountPaid: 0n,
+        fee: 0n,
+        feePaidBy: null,
+        creditedAmount: 0n,
+        currency: 'NGN',
+      };
     }
     return payment;
   }
@@ -142,14 +157,36 @@ export class FakePaymentProvider implements PaymentProvider {
     amountKobo: number;
     senderName?: string;
     status?: string;
+    amountPaidKobo?: number;
+    feeKobo?: number;
+    feePaidBy?: 'Recipient' | 'Organization' | null;
   }) {
+    const amount = BigInt(input.amountKobo);
+    const amountPaid = BigInt(input.amountPaidKobo ?? input.amountKobo);
+    const fee = BigInt(input.feeKobo ?? 0);
+    const rawFeePaidBy = input.feePaidBy === undefined ? null : input.feePaidBy;
+    const feePaidBy =
+      rawFeePaidBy === 'Recipient'
+        ? ('RECIPIENT' as const)
+        : rawFeePaidBy === 'Organization'
+          ? ('ORGANIZATION' as const)
+          : null;
+    let creditedAmount = 0n;
+    if ((input.status ?? 'Succeeded') === 'Succeeded') {
+      if (fee === 0n) creditedAmount = amountPaid;
+      else if (feePaidBy === 'RECIPIENT') creditedAmount = amountPaid - fee;
+      else if (feePaidBy === 'ORGANIZATION') creditedAmount = amountPaid;
+    }
     this.incoming.set(input.reference, {
       found: true,
       reference: input.reference,
       providerTransactionId: this.nextId('hptx'),
       status: input.status ?? 'Succeeded',
-      amount: BigInt(input.amountKobo),
-      amountPaid: BigInt(input.amountKobo),
+      amount,
+      amountPaid,
+      fee,
+      feePaidBy,
+      creditedAmount,
       currency: 'NGN',
       walletId: input.walletId,
       sender: {

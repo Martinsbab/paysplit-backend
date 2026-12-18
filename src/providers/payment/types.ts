@@ -30,8 +30,16 @@ export interface IncomingPayment {
   reference: string;
   providerTransactionId?: string;
   status: string;
+  /** Amount requested when the payment was created. */
   amount: bigint;
+  /** Gross amount the sender actually paid. */
   amountPaid: bigint;
+  /** HePaid fee on the credit. */
+  fee: bigint;
+  /** Who paid the fee: RECIPIENT (deducted from the credit), ORGANIZATION or null. */
+  feePaidBy: 'RECIPIENT' | 'ORGANIZATION' | null;
+  /** Amount actually credited and available for distribution. */
+  creditedAmount: bigint;
   currency: string;
   walletId?: string;
   virtualAccountId?: string;

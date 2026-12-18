@@ -5273,7 +5273,7 @@
         "tags": [
           "Webhooks"
         ],
-        "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events and executes splits automatically.",
+        "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events using the net credited amount (gross minus HePaid fee when the recipient bears it) and executes splits automatically. Transient processing failures return HTTP 503 while the event is stored in a retryable state; permanent failures return HTTP 200 with status FAILED.",
         "requestBody": {
           "required": true,
           "content": {

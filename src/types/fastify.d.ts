@@ -3,6 +3,7 @@ import type { AppConfig } from '../config/env.js';
 import type { PaymentProvider } from '../providers/payment/types.js';
 import type { KycProvider } from '../providers/kyc/types.js';
 import type { EmailService } from '../services/email.service.js';
+import type { WebhookService } from '../modules/webhooks/webhooks.service.js';
 
 export interface AuthUser {
   id: string;
@@ -18,6 +19,7 @@ declare module 'fastify' {
     paymentProvider: PaymentProvider;
     kycProvider: KycProvider;
     emailService: EmailService;
+    webhookService: WebhookService;
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     requireAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }

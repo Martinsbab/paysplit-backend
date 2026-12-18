@@ -41,8 +41,8 @@ export interface TestContext {
   close: () => Promise<void>;
 }
 
-export async function createTestApp(): Promise<TestContext> {
-  const prisma = createPrismaClient(TEST_DB_URL);
+export async function createTestApp(options: { prisma?: PrismaClient } = {}): Promise<TestContext> {
+  const prisma = options.prisma ?? createPrismaClient(TEST_DB_URL);
   const config = { ...testConfig } as AppConfig;
   // Build the app once to get resolved config, then pass fake providers.
   const pay = new FakePaymentProvider({

@@ -12,6 +12,7 @@ export interface PostingInput {
 
 export const LEDGER_CODES = {
   providerFloat: 'SYSTEM:PROVIDER_FLOAT',
+  providerFeeClearing: 'SYSTEM:PROVIDER_FEE_CLEARING',
   transferClearing: 'SYSTEM:TRANSFER_CLEARING',
   adjustments: 'SYSTEM:ADJUSTMENTS',
   userRetained: (userId: string) => `USER:${userId}:RETAINED`,
@@ -20,6 +21,7 @@ export const LEDGER_CODES = {
 
 const SYSTEM_ACCOUNTS: { code: string; name: string; type: 'ASSET' | 'LIABILITY' }[] = [
   { code: LEDGER_CODES.providerFloat, name: 'Funds held at payment provider', type: 'ASSET' },
+  { code: LEDGER_CODES.providerFeeClearing, name: 'Provider fees deducted from incoming credits', type: 'LIABILITY' },
   { code: LEDGER_CODES.transferClearing, name: 'Funds reserved for pending transfers', type: 'LIABILITY' },
   { code: LEDGER_CODES.adjustments, name: 'Adjustments and opening equity', type: 'LIABILITY' },
 ];

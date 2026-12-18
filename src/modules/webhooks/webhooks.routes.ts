@@ -1,11 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { WebhookService } from './webhooks.service.js';
 import { KycService } from '../kyc/kyc.service.js';
 import { serialize } from '../../lib/serialize.js';
 
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
-  const hepaid = new WebhookService(app.prisma, app.config, app.paymentProvider, app.emailService);
+  const hepaid = app.webhookService;
   const kyc = new KycService(app.prisma, app.config, app.kycProvider, app.emailService);
 
   app.post(
@@ -15,7 +14,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         tags: ['Webhooks'],
         summary: 'HePaid webhook receiver',
         description:
-          'Verifies the HePaid-Signature header (HMAC-SHA256 of "{t}.{raw body}"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events and executes splits automatically.',
+          'Verifies the HePaid-Signature header (HMAC-SHA256 of "{t}.{raw body}"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events using the net credited amount (gross minus HePaid fee when the recipient bears it) and executes splits automatically. Transient processing failures return HTTP 503 while the event is stored in a retryable state; permanent failures return HTTP 200 with status FAILED.',
         body: z.any(),
       },
     },

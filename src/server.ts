@@ -2,9 +2,13 @@ import { buildApp } from './app.js';
 import { loadConfig } from './config/env.js';
 import { disconnectPrisma } from './lib/prisma.js';
 
+const WEBHOOK_RECOVERY_INTERVAL_MS = 30_000;
+
 async function main() {
   const config = loadConfig();
   const app = await buildApp({ config });
+  let recoveryTimer: NodeJS.Timeout | null = null;
+  let recovering = false;
   try {
     await app.listen({ port: config.port, host: config.host });
     app.log.info(
@@ -19,6 +23,27 @@ async function main() {
       },
       'PaySplit API started',
     );
+
+    // Durable internal recovery: retries stored HePaid webhook events whose
+    // processing failed transiently, even after provider retries stop or the
+    // process restarts.
+    const runRecovery = async () => {
+      if (recovering) return;
+      recovering = true;
+      try {
+        const summary = await app.webhookService.processDueEvents();
+        if (summary.attempted > 0) {
+          app.log.info(summary, 'Processed due webhook events');
+        }
+      } catch (err) {
+        app.log.error({ err }, 'Webhook recovery pass failed');
+      } finally {
+        recovering = false;
+      }
+    };
+    recoveryTimer = setInterval(() => void runRecovery(), WEBHOOK_RECOVERY_INTERVAL_MS);
+    recoveryTimer.unref?.();
+    void runRecovery();
   } catch (err) {
     app.log.error(err);
     process.exit(1);
@@ -26,6 +51,7 @@ async function main() {
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, 'Shutting down');
+    if (recoveryTimer) clearInterval(recoveryTimer);
     await app.close();
     await disconnectPrisma();
     process.exit(0);

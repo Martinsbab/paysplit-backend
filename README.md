@@ -14,14 +14,15 @@ PaySplit is a fintech backend that automatically splits incoming salaries into s
 - **Beneficiaries** — CRUD with bank-account name enquiry (`GET /v1/banks/resolve`), validation status, ownership checks.
 - **Wallets** — CRUD, balance, wallet transactions, deactivation rules, ledger reconciliation.
 - **Split engine** — fixed, percentage and mixed rules, priorities, active/inactive rules, previews, deterministic largest-remainder rounding in integer kobo, remaining-balance calculation, allocation snapshots.
-- **Salary processing** — automatic (webhook → verify with provider → ownership check → duplicate protection → salary record → split → transfers → ledger → notifications) and manual (client supplies only a provider payment reference; the provider decides the amount and status).
-- **Double-entry ledger** — balanced journals for salary received, wallet allocations, beneficiary transfer initiation, completion, failure reversals and reversals. Posted records are never deleted. Idempotent by unique journal reference.
+- **Salary processing** — automatic (webhook → verify with provider → ownership check → duplicate protection → salary record → split → transfers → ledger → notifications) and manual (client supplies only a provider payment reference; the provider decides the amount and status). Only the net credited amount (`amountPaid` minus HePaid's fee when the recipient bears it) is distributable.
+- **Durable webhooks** — HePaid events are stored before processing, claimed atomically, and retried on transient provider/database failures (HTTP 503 to HePaid plus a periodic internal recovery worker that recovers events after outages and restarts). Permanent validation failures are recorded as `FAILED` without moving funds.
+- **Double-entry ledger** — balanced journals for salary received, HePaid provider fees, wallet allocations, beneficiary transfer initiation, completion, failure reversals and reversals. Posted records are never deleted. Idempotent by unique journal reference.
 - **Transfer lifecycle** — `PENDING → PROCESSING → SUCCEEDED / FAILED / REVERSED`; pending transfers stay pending until confirmed; safe retries via provider `Idempotency-Key` and a reconcile endpoint.
 - **Salary schedules / cycles** — monthly expected dates, due checks and cycle records. A scheduled date is never proof that funds arrived; only verified incoming payments fund distributions.
 - **Transactions, statements, balances, dashboard** — history, details, wallet balances, statement data with opening/closing balances, financial summary.
 - **Notifications** — transactional email through ZeptoMail SMTP (nodemailer) with a console driver for local development. Email failures never roll back financial operations.
 - **Security** — input validation (Zod), rate limiting, CORS, Helmet headers, webhook HMAC verification against raw bytes, idempotency keys, audit log, secret redaction in logs, safe error envelope.
-- **Tests** — 42 automated tests (16 unit + 26 integration against real PostgreSQL).
+- **Tests** — 59 automated tests (23 unit + 36 integration against real PostgreSQL).
 
 ---
 
@@ -210,7 +211,7 @@ Implemented in `src/providers/payment/hepaid.adapter.ts` using the documented te
 | Capability | HePaid endpoint used |
 |---|---|
 | Dedicated collection account | `POST /v1/wallets` (reserves a funding account with account numbers) |
-| Incoming payment verification | `GET /v1/transactions/{reference}` |
+| Incoming payment verification | `POST /v1/transactions/{reference}/verify` with a fresh `Idempotency-Key` (asks the gateway for the settled transaction, including `fee` and `feePaidBy`) |
 | Bank account name enquiry | `GET /v1/banks/resolve?currency=NGN&bankCode=&accountNumber=` |
 | Banks list (adapter) | `GET /v1/banks` |
 | Transfer initiation | `POST /v1/transfers` with `Idempotency-Key`, `sourceWallet` = the user's collection wallet reference |
@@ -218,6 +219,10 @@ Implemented in `src/providers/payment/hepaid.adapter.ts` using the documented te
 | Webhooks | `wallet.credited`, `virtual_account.credited`, `transfer.succeeded`, `transfer.failed`, `transfer.reversed`, `ping` |
 
 Webhook signature: `HePaid-Signature: t=<unix>,v1=<hex>` is checked as HMAC-SHA256 of `"{t}.{raw body}"` with `HEPAID_WEBHOOK_SECRET` (full `whsec_…` value), in constant time, with a 300-second tolerance. The raw request bytes are preserved by a custom JSON content-type parser.
+
+**Fee accounting (per HePaid docs):** a `wallet.credited` top-up credits `amountPaid - fee` when `feePaidBy` is `Recipient`; when `feePaidBy` is `Organization` the whole `amountPaid` is credited and the fee comes off the organization's own HePaid balance. `virtual_account.credited` credits `amountPaid - fee`. Missing or malformed fee fields (non-integer kobo, non-zero fee without a valid `feePaidBy`, fee above `amountPaid`) are rejected as a permanent failure and never treated as available money. When the recipient bears the fee, the ledger posts the gross receipt, an immediately cleared `SYSTEM:PROVIDER_FEE_CLEARING` leg and a `PROVIDER_FEE` journal; `SalaryEvent` stores `amount`, `amountPaid`, `fee`, `feePaidBy` and `creditedAmount`.
+
+**Retry and recovery:** HePaid retries any non-2xx answer up to 8 times over about 10 minutes. A transient verification/provider/database error stores the event in `RETRYING` with exponential backoff and returns HTTP 503. A periodic internal recovery job (every 30 seconds in `src/server.ts`) also processes due `RECEIVED`/`RETRYING` events, so events recover even if provider retries stop or the process restarts. Permanent errors (invalid signature/payload, definitive provider rejection, amount mismatch) do not retry. All processing is idempotent through unique salary, execution, transfer and journal references.
 
 > **Important:** no HePaid test API key was available in the build environment, so the adapter was written against the official documentation and tested with an in-memory provider double (including real signature verification). Live sandbox calls were **not** executed. See [Known limitations](#known-limitations-and-blockers).
 
@@ -247,6 +252,7 @@ Auth headers are `Authorization: <secret key>` (raw, no Bearer) and `AppId`. A u
 Double-entry accounts (`LedgerAccount`):
 
 - `SYSTEM:PROVIDER_FLOAT` (ASSET) — cash held at HePaid
+- `SYSTEM:PROVIDER_FEE_CLEARING` (LIABILITY) — HePaid fees deducted from incoming credits, cleared immediately
 - `SYSTEM:TRANSFER_CLEARING` (LIABILITY) — funds reserved for pending transfers
 - `USER:<userId>:RETAINED` (LIABILITY) — retained salary balance
 - `WALLET:<walletId>` (LIABILITY) — savings wallet balance
@@ -255,7 +261,9 @@ Journals (`JournalEntry` + `LedgerPosting`) are always balanced (`sum(debits) ==
 
 | Event | Debit | Credit |
 |---|---|---|
-| Salary received | `SYSTEM:PROVIDER_FLOAT` | `USER:<id>:RETAINED` |
+| Salary received (net credited) | `SYSTEM:PROVIDER_FLOAT` | `USER:<id>:RETAINED` |
+| Salary received with recipient-paid fee | `SYSTEM:PROVIDER_FLOAT` (gross) | `USER:<id>:RETAINED` (net) + `SYSTEM:PROVIDER_FEE_CLEARING` (fee) |
+| Provider fee settlement (`PROVIDER_FEE`) | `SYSTEM:PROVIDER_FEE_CLEARING` | `SYSTEM:PROVIDER_FLOAT` |
 | Wallet allocation | `USER:<id>:RETAINED` | `WALLET:<walletId>` |
 | Beneficiary transfer initiated | `USER:<id>:RETAINED` | `SYSTEM:TRANSFER_CLEARING` |
 | Transfer succeeded | `SYSTEM:TRANSFER_CLEARING` | `SYSTEM:PROVIDER_FLOAT` |
@@ -290,9 +298,9 @@ Failed transfers are returned to `retained`, so the identity always holds. Walle
 ## Testing
 
 ```bash
-npm run test:unit         # 16 split-engine unit tests (no database)
-npm run test:integration  # 26 integration tests against embedded PostgreSQL
-npm test                  # all 42 tests
+npm run test:unit         # 23 unit tests (split engine + HePaid fee helpers; no database)
+npm run test:integration  # 36 integration tests against embedded PostgreSQL
+npm test                  # all 59 tests
 npm run typecheck
 npm run lint
 npm run build
@@ -300,9 +308,9 @@ npm run build
 
 The integration suite starts a disposable embedded PostgreSQL on port 5434, runs `prisma migrate deploy`, and drives the real Fastify app through `app.inject()` with an in-memory HePaid double (signature verification uses the real adapter code) and a fake Dojah provider.
 
-Covered scenarios include: registration/login/refresh rotation/reuse detection/logout/password reset/email verification/RBAC; ownership isolation; KYC verification states, raw identifier non-storage, provider outage handling and tier limits; collection accounts; wallet and beneficiary CRUD and validation; split rule CRUD/preview; the ₦600,000 mixed example; rounding and determinism; insufficient funds and invalid rules; webhook signature rejection, duplicate webhook events, duplicate salary references; pending transfer success/failure/reversal; definitive vs ambiguous provider errors and reconcile; ledger balance and wallet reconciliation; notifications; statements, balances and dashboard; salary cycles.
+Covered scenarios include: registration/login/refresh rotation/reuse detection/logout/password reset/email verification/RBAC; ownership isolation; KYC verification states, raw identifier non-storage, provider outage handling and tier limits; collection accounts; wallet and beneficiary CRUD and validation; split rule CRUD/preview; the ₦600,000 mixed example; rounding and determinism; insufficient funds and invalid rules; HePaid recipient-paid, sender-paid, zero and malformed fee handling and net-credited distribution; webhook signature rejection, invalid payloads, duplicate and concurrent deliveries, provider outages/timeouts, database failure, durable retry and recovery after restart; duplicate salary references; pending transfer success/failure/reversal; definitive vs ambiguous provider errors and reconcile; ledger balance and wallet reconciliation; notifications; statements, balances and dashboard; salary cycles.
 
-**Last run result:** `Test Files 5 passed (5)`, `Tests 42 passed (42)`.
+**Last run result:** `Test Files 8 passed (8)`, `Tests 59 passed (59)`.
 
 ---
 
@@ -324,7 +332,7 @@ A 3–5 minute demo script with curl commands is in [docs/DEMO.md](docs/DEMO.md)
 
 | Item | Status | Notes |
 |---|---|---|
-| HePaid live sandbox calls | Blocked by missing credential | Adapter implemented from official docs; needs `HEPAID_SECRET_KEY` and `HEPAID_WEBHOOK_SECRET` from the HePaid test console. |
+| HePaid live sandbox calls | Blocked by missing credential | Adapter implemented from official docs (including `POST /v1/transactions/{reference}/verify` and fee rules); needs `HEPAID_SECRET_KEY` and `HEPAID_WEBHOOK_SECRET` from the HePaid test console. |
 | Dojah live sandbox calls | Blocked by missing credential | Adapter implemented from official docs; needs `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` (sandbox base URL can be set via `DOJAH_BASE_URL=https://sandbox.dojah.io`). |
 | ZeptoMail delivery | Blocked by missing credential | SMTP transport implemented; needs `ZEPTOMAIL_SMTP_USER` / `ZEPTOMAIL_SMTP_PASS`. |
 | Live public deployment | Blocked by account requirement | Dockerfile + Render Blueprint provided. No hosting credentials available to the agent. |

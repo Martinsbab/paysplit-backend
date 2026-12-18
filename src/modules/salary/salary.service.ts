@@ -16,7 +16,14 @@ export interface IncomingSalaryInput {
   providerReference: string;
   providerTransactionId?: string;
   amount: bigint;
+  /** Gross amount paid by the sender. */
   amountPaid: bigint;
+  /** Provider fee on the incoming credit. */
+  fee: bigint;
+  /** Who paid the provider fee. */
+  feePaidBy: 'RECIPIENT' | 'ORGANIZATION' | null;
+  /** Net amount actually credited and available to distribute. */
+  creditedAmount: bigint;
   currency: string;
   senderName?: string;
   senderAccountNumber?: string;
@@ -86,8 +93,8 @@ export class SalaryService {
     if (incoming.currency !== 'NGN') {
       throw unprocessable('unsupported_currency', 'Only NGN payments are supported.');
     }
-    if (incoming.amountPaid <= 0n) {
-      throw unprocessable('invalid_amount', 'Payment amount must be greater than zero.');
+    if (incoming.creditedAmount <= 0n) {
+      throw unprocessable('invalid_amount', 'Credited payment amount must be greater than zero.');
     }
 
     const existing = await this.prisma.salaryEvent.findUnique({
@@ -109,6 +116,9 @@ export class SalaryService {
       providerTransactionId: incoming.providerTransactionId,
       amount: incoming.amount,
       amountPaid: incoming.amountPaid,
+      fee: incoming.fee,
+      feePaidBy: incoming.feePaidBy,
+      creditedAmount: incoming.creditedAmount,
       currency: incoming.currency,
       senderName: incoming.sender?.accountName,
       senderAccountNumber: incoming.sender?.accountNumber,
@@ -143,6 +153,9 @@ export class SalaryService {
             providerTransactionId: input.providerTransactionId ?? null,
             amount: input.amount,
             amountPaid: input.amountPaid,
+            fee: input.fee,
+            feePaidBy: input.feePaidBy,
+            creditedAmount: input.creditedAmount,
             currency: input.currency,
             senderName: input.senderName ?? null,
             senderAccountNumber: input.senderAccountNumber ?? null,
@@ -178,8 +191,8 @@ export class SalaryService {
         to: user.email,
         userId: user.id,
         template: 'salary_received',
-        subject: `Salary received: ${formatNaira(input.amountPaid)} NGN`,
-        text: `Hello ${user.firstName},\n\nWe received ${formatNaira(input.amountPaid)} NGN into your PaySplit collection account${input.senderName ? ` from ${input.senderName}` : ''}.\n\nReference: ${input.providerReference}`,
+        subject: `Salary received: ${formatNaira(input.creditedAmount)} NGN`,
+        text: `Hello ${user.firstName},\n\nWe received ${formatNaira(input.creditedAmount)} NGN into your PaySplit collection account${input.senderName ? ` from ${input.senderName}` : ''}.${input.fee > 0n && input.feePaidBy === 'RECIPIENT' ? `\nProvider fee deducted: ${formatNaira(input.fee)} NGN.` : ''}\n\nReference: ${input.providerReference}`,
       });
     }
     return event;
@@ -244,8 +257,12 @@ export class SalaryService {
       );
     }
 
-    const payable = event.amountPaid;
-    if (payable <= 0n) throw unprocessable('invalid_amount', 'Salary amount must be greater than zero.');
+    // Only the amount actually credited by the provider is distributable.
+    const payable = event.creditedAmount;
+    if (payable <= 0n) throw unprocessable('invalid_amount', 'Credited salary amount must be greater than zero.');
+    if (event.amountPaid < payable) {
+      throw unprocessable('invalid_amount', 'Credited salary amount cannot exceed the amount paid.');
+    }
 
     if (event.collectionAccount.userId !== userId || event.collectionAccount.status !== 'ACTIVE') {
       throw unprocessable(
@@ -316,18 +333,47 @@ export class SalaryService {
         await LedgerService.ensureSystemAccounts(tx);
         await ledger.ensureUserRetainedAccount(userId);
 
-        // 1. Record the incoming salary (Dr provider float, Cr user retained).
-        await ledger.post({
-          reference: `salary:${salaryEventId}:received`,
-          type: 'SALARY_RECEIVED',
-          description: `Incoming salary ${event.providerReference}`,
-          userId,
-          salaryEventId,
-          postings: [
-            { code: LEDGER_CODES.providerFloat, direction: 'DEBIT', amount: payable },
-            { code: LEDGER_CODES.userRetained(userId), direction: 'CREDIT', amount: payable },
-          ],
-        });
+        // 1. Record the incoming salary at the amount actually credited by the provider.
+        // When the recipient bears HePaid's fee, the gross amount is received and
+        // the fee is cleared immediately. Only the net amount becomes user funds.
+        const deductedFee = event.amountPaid - payable;
+        if (deductedFee > 0n) {
+          await ledger.post({
+            reference: `salary:${salaryEventId}:received`,
+            type: 'SALARY_RECEIVED',
+            description: `Incoming salary ${event.providerReference} (gross ${event.amountPaid}, provider fee ${deductedFee}, credited ${payable})`,
+            userId,
+            salaryEventId,
+            postings: [
+              { code: LEDGER_CODES.providerFloat, direction: 'DEBIT', amount: event.amountPaid },
+              { code: LEDGER_CODES.userRetained(userId), direction: 'CREDIT', amount: payable },
+              { code: LEDGER_CODES.providerFeeClearing, direction: 'CREDIT', amount: deductedFee },
+            ],
+          });
+          await ledger.post({
+            reference: `salary:${salaryEventId}:provider_fee`,
+            type: 'PROVIDER_FEE',
+            description: `HePaid fee deducted from incoming salary ${event.providerReference}`,
+            userId,
+            salaryEventId,
+            postings: [
+              { code: LEDGER_CODES.providerFeeClearing, direction: 'DEBIT', amount: deductedFee },
+              { code: LEDGER_CODES.providerFloat, direction: 'CREDIT', amount: deductedFee },
+            ],
+          });
+        } else {
+          await ledger.post({
+            reference: `salary:${salaryEventId}:received`,
+            type: 'SALARY_RECEIVED',
+            description: `Incoming salary ${event.providerReference}`,
+            userId,
+            salaryEventId,
+            postings: [
+              { code: LEDGER_CODES.providerFloat, direction: 'DEBIT', amount: payable },
+              { code: LEDGER_CODES.userRetained(userId), direction: 'CREDIT', amount: payable },
+            ],
+          });
+        }
 
         // 2. Create the execution record with an immutable allocation snapshot.
         const snapshot = {

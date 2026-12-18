@@ -119,6 +119,7 @@ enum JournalType {
   WALLET_FUNDING
   WALLET_WITHDRAWAL
   ADJUSTMENT
+  PROVIDER_FEE
 }
 
 enum WalletTxType {
@@ -128,6 +129,7 @@ enum WalletTxType {
 
 enum WebhookStatus {
   RECEIVED
+  RETRYING
   PROCESSED
   IGNORED
   FAILED
@@ -352,6 +354,9 @@ model SalaryEvent {
   providerTransactionId String?
   amount               BigInt
   amountPaid           BigInt
+  fee                  BigInt           @default(0)
+  feePaidBy            String?
+  creditedAmount       BigInt
   currency             String           @default("NGN")
   senderName           String?
   senderAccountNumber  String?
@@ -532,18 +537,23 @@ model WalletTransaction {
 }
 
 model WebhookEvent {
-  id          String        @id @default(uuid())
-  provider    String
-  eventId     String
-  eventType   String
-  payload     Json
-  status      WebhookStatus @default(RECEIVED)
-  error       String?
-  processedAt DateTime?
-  createdAt   DateTime      @default(now())
+  id            String        @id @default(uuid())
+  provider      String
+  eventId       String
+  eventType     String
+  payload       Json
+  status        WebhookStatus @default(RECEIVED)
+  error         String?
+  attempts      Int           @default(0)
+  lastAttemptAt DateTime?
+  nextAttemptAt DateTime?
+  lockedAt      DateTime?
+  processedAt   DateTime?
+  createdAt     DateTime      @default(now())
 
   @@unique([provider, eventId])
   @@index([provider, eventType])
+  @@index([status, nextAttemptAt])
 }
 
 model SalarySchedule {

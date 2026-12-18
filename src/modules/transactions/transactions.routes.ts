@@ -291,7 +291,7 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
           app.prisma.salaryEvent.aggregate({
             where: { userId: user.id },
             _count: { _all: true },
-            _sum: { amountPaid: true },
+            _sum: { creditedAmount: true },
           }),
           app.prisma.splitExecution.findFirst({
             where: { userId: user.id },
@@ -341,7 +341,7 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
           })),
           salaryEvents: {
             count: salaryAgg._count._all,
-            totalReceivedKobo: salaryAgg._sum.amountPaid ?? 0n,
+            totalReceivedKobo: salaryAgg._sum.creditedAmount ?? 0n,
           },
           lastExecution: lastExecution
             ? {

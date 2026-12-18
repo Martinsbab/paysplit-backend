@@ -178,6 +178,7 @@ Accounts:
 | Code | Type | Meaning |
 |---|---|---|
 | `SYSTEM:PROVIDER_FLOAT` | ASSET | Cash held at HePaid on behalf of PaySplit users |
+| `SYSTEM:PROVIDER_FEE_CLEARING` | LIABILITY | HePaid fees deducted from incoming credits; cleared immediately in the same transaction |
 | `SYSTEM:TRANSFER_CLEARING` | LIABILITY | Cash reserved for beneficiary transfers not yet confirmed |
 | `SYSTEM:ADJUSTMENTS` | LIABILITY | Adjustments / re-reservation entries |
 | `USER:<userId>:RETAINED` | LIABILITY | User's retained salary balance (after wallet allocations and transfer reservations) |
@@ -187,7 +188,9 @@ Posting rules:
 
 | Business event | Journal type | Debit | Credit |
 |---|---|---|---|
-| Salary received | `SALARY_RECEIVED` | `SYSTEM:PROVIDER_FLOAT` | `USER:<id>:RETAINED` |
+| Salary received (net credited) | `SALARY_RECEIVED` | `SYSTEM:PROVIDER_FLOAT` | `USER:<id>:RETAINED` |
+| Salary received with recipient-paid HePaid fee | `SALARY_RECEIVED` | `SYSTEM:PROVIDER_FLOAT` (gross `amountPaid`) | `USER:<id>:RETAINED` (net `creditedAmount`) + `SYSTEM:PROVIDER_FEE_CLEARING` (fee) |
+| Provider fee settlement | `PROVIDER_FEE` | `SYSTEM:PROVIDER_FEE_CLEARING` | `SYSTEM:PROVIDER_FLOAT` |
 | Savings allocation | `WALLET_ALLOCATION` | `USER:<id>:RETAINED` | `WALLET:<walletId>` |
 | Beneficiary transfer initiated | `BENEFICIARY_TRANSFER_INITIATED` | `USER:<id>:RETAINED` | `SYSTEM:TRANSFER_CLEARING` |
 | Beneficiary transfer succeeded | `BENEFICIARY_TRANSFER_COMPLETED` | `SYSTEM:TRANSFER_CLEARING` | `SYSTEM:PROVIDER_FLOAT` |
@@ -216,6 +219,8 @@ totalAmount = savingsAmount + beneficiaryAmount + reservedAmount + retainedAmoun
 
 - Manual execution: optional `Idempotency-Key`; repeated calls return the existing execution (`alreadyProcessed: true`).
 - Salary events are unique per provider reference; duplicate webhooks with new event ids still resolve to the same salary event.
+- Webhook events are unique per provider event id. Processing uses an atomic claim (`status` + `lockedAt`) so concurrent deliveries cannot process the same event twice; stale locks are reclaimed after two minutes.
+- HePaid fee accounting: `creditedAmount = amountPaid - fee` when `feePaidBy = Recipient`, otherwise `amountPaid` for wallet top-ups (`Organization` pays from its own balance). Only `creditedAmount` funds a split.
 - Transfer creation uses a deterministic provider reference and `Idempotency-Key = transfer:<transferId>`.
 - Ledger `post()` returns the existing journal if the reference exists, so retried steps never double-post.
 - Database transactions wrap all multi-row money mutations.
@@ -235,7 +240,10 @@ totalAmount = savingsAmount + beneficiaryAmount + reservedAmount + retainedAmoun
 | Failure | Behaviour |
 |---|---|
 | Provider unavailable during KYC submit | `503 kyc_provider_error`, verification stays `PENDING`, user not verified |
-| Provider unavailable during HePaid webhook verification | Webhook recorded `FAILED`; no funds recognised |
+| Provider unavailable or timeout during HePaid webhook processing | Event stored `RETRYING` with backoff; HTTP 503 returned so HePaid retries; internal recovery worker also retries; no funds recognised until verification succeeds |
+| Database failure during webhook processing | Event stays `RETRYING`; retried by provider redelivery or internal recovery; idempotent salary/ledger/transfer references prevent duplicates |
+| Invalid webhook signature/payload | Rejected before storing (401/400); nothing recognised |
+| Permanent webhook business failure (amount mismatch, malformed provider fee fields) | Event recorded `FAILED`; no funds recognised or distributed |
 | Provider definitive transfer rejection | Transfer `FAILED`, allocation `FAILED`, funds returned to retained, email sent |
 | Provider ambiguous/network error on transfer | Transfer stays `PENDING` with `failureReason` note, funds stay reserved, retry via reconcile |
 | Email delivery failure | Recorded in `EmailLog` as `FAILED`, never thrown |

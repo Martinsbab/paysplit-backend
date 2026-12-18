@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import type { AppConfig } from '../../config/env.js';
 import {
+  HePaidPayloadError,
+  computeHePaidCreditedAmount,
+  parseHePaidFeePaidBy,
+  parseHePaidMinorUnits,
+} from './hepaid-fee.js';
+import {
   ProviderApiError,
   type CollectionAccountResult,
   type CreateCollectionAccountInput,
@@ -155,6 +161,8 @@ export class HePaidAdapter implements PaymentProvider {
       status: string;
       amount: number;
       amountPaid: number;
+      fee: number;
+      feePaidBy?: string | null;
       currency: string;
       walletId?: string | null;
       virtualAccountId?: string | null;
@@ -162,17 +170,38 @@ export class HePaidAdapter implements PaymentProvider {
       sender?: { accountName?: string; accountNumber?: string; bankCode?: string } | null;
     }
     try {
+      // POST /v1/transactions/{reference}/verify asks the gateway for the latest
+      // status and returns the settled transaction, including fee details.
       const data = await this.request<TransactionDto>(
-        'GET',
-        `/v1/transactions/${encodeURIComponent(reference)}`,
+        'POST',
+        `/v1/transactions/${encodeURIComponent(reference)}/verify`,
+        { idempotencyKey: crypto.randomUUID() },
       );
+      const amount = parseHePaidMinorUnits(data.amount, 'amount');
+      const amountPaid = parseHePaidMinorUnits(data.amountPaid, 'amountPaid');
+      const fee = parseHePaidMinorUnits(data.fee, 'fee');
+      const feePaidBy = parseHePaidFeePaidBy(data.feePaidBy);
+      // Successful wallet top-ups use the wallet.credited fee rules; virtual
+      // accounts credit amountPaid less fee. Failed payments credit nothing.
+      const creditedAmount =
+        data.status === 'Succeeded'
+          ? computeHePaidCreditedAmount({
+              amountPaid,
+              fee,
+              feePaidBy,
+              walletTopUp: Boolean(data.walletId),
+            })
+          : 0n;
       return {
         found: true,
         reference: data.reference,
         providerTransactionId: data.id,
         status: data.status,
-        amount: BigInt(Math.trunc(data.amount ?? 0)),
-        amountPaid: BigInt(Math.trunc(data.amountPaid ?? 0)),
+        amount,
+        amountPaid,
+        fee,
+        feePaidBy,
+        creditedAmount,
         currency: data.currency ?? 'NGN',
         walletId: data.walletId ?? undefined,
         virtualAccountId: data.virtualAccountId ?? undefined,
@@ -187,8 +216,15 @@ export class HePaidAdapter implements PaymentProvider {
           status: 'NotFound',
           amount: 0n,
           amountPaid: 0n,
+          fee: 0n,
+          feePaidBy: null,
+          creditedAmount: 0n,
           currency: 'NGN',
         };
+      }
+      if (err instanceof HePaidPayloadError) {
+        // Malformed provider data is a permanent failure, not a transient one.
+        throw new ProviderApiError('hepaid', err.code, err.message, undefined, true);
       }
       throw err;
     }

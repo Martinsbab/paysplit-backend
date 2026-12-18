@@ -28,6 +28,7 @@ import { splitRuleRoutes } from './modules/splits/splits.routes.js';
 import { salaryRoutes } from './modules/salary/salary.routes.js';
 import { transactionRoutes } from './modules/transactions/transactions.routes.js';
 import { webhookRoutes } from './modules/webhooks/webhooks.routes.js';
+import { WebhookService } from './modules/webhooks/webhooks.service.js';
 import { schedulingRoutes } from './modules/scheduling/scheduling.routes.js';
 import type { PrismaClient } from '@prisma/client';
 
@@ -176,6 +177,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       (config.kycProvider === 'dojah' ? new DojahAdapter(config) : new DojahAdapter(config)),
   );
   app.decorate('emailService', options.emailService ?? new EmailService(config, prisma, app.log));
+  app.decorate(
+    'webhookService',
+    new WebhookService(prisma, config, app.paymentProvider, app.emailService),
+  );
   await registerAuthDecorators(app);
 
   // Error handling
