@@ -8,6 +8,19 @@ import { LedgerService, LEDGER_CODES } from '../../services/ledger.service.js';
 const envelope = <T extends z.ZodTypeAny>(data: T) =>
   z.object({ success: z.literal(true), data });
 
+const journalTypeSchema = z.enum([
+  'SALARY_RECEIVED',
+  'WALLET_ALLOCATION',
+  'BENEFICIARY_TRANSFER_INITIATED',
+  'BENEFICIARY_TRANSFER_COMPLETED',
+  'TRANSFER_FAILED_REVERSAL',
+  'TRANSFER_REVERSED',
+  'WALLET_FUNDING',
+  'WALLET_WITHDRAWAL',
+  'ADJUSTMENT',
+  'PROVIDER_FEE',
+]);
+
 export async function transactionRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     '/transactions',
@@ -19,7 +32,7 @@ export async function transactionRoutes(app: FastifyInstance): Promise<void> {
         description: 'All amounts are in kobo. Filter by journal type and date range.',
         security: [{ bearerAuth: [] }],
         querystring: z.object({
-          type: z.string().optional(),
+          type: journalTypeSchema.optional(),
           from: z.string().datetime().optional(),
           to: z.string().datetime().optional(),
           page: z.coerce.number().int().min(1).optional(),

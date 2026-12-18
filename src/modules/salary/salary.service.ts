@@ -560,6 +560,16 @@ export class SalaryService {
       throw err;
     }
 
+    await this.prisma.auditLog.create({
+      data: {
+        userId,
+        action: 'salary.execute',
+        resourceType: 'SalaryEvent',
+        resourceId: salaryEventId,
+        metadata: { executionId, transferCount: createdTransferIds.length },
+      },
+    });
+
     // 4. Initiate provider transfers after the money transaction commits.
     for (const transferId of createdTransferIds) {
       await this.initiateTransfer(transferId);
@@ -592,6 +602,16 @@ export class SalaryService {
     });
     if (!transfer) return;
     if (transfer.status !== 'PENDING' && transfer.status !== 'PROCESSING') return;
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: transfer.userId,
+        action: 'transfer.initiate',
+        resourceType: 'Transfer',
+        resourceId: transfer.id,
+        metadata: { providerReference: transfer.providerReference, amountKobo: transfer.amount.toString() },
+      },
+    });
 
     try {
       const result = await this.paymentProvider.createTransfer({
@@ -673,7 +693,13 @@ export class SalaryService {
       const transfer = await tx.transfer.findUnique({ where: { id: transferId } });
       if (!transfer) throw notFound('Transfer not found.');
       if (transfer.status === 'SUCCEEDED' || transfer.status === 'REVERSED') {
-        return { becameFinal: false, executionId: null as string | null };
+        return {
+          becameFinal: false,
+          executionId: null as string | null,
+          userId: transfer.userId,
+          providerReference: transfer.providerReference,
+          fromStatus: transfer.status,
+        };
       }
       if (transfer.status === 'FAILED') {
         // A late success after a recorded failure: re-reserve the funds from retained.
@@ -729,7 +755,27 @@ export class SalaryService {
         const res = await this.recomputeExecution(tx, transfer.splitExecutionId);
         becameFinal = res.becameFinal;
       }
-      return { becameFinal, executionId };
+      return {
+        becameFinal,
+        executionId,
+        userId: transfer.userId,
+        providerReference: transfer.providerReference,
+        fromStatus: transfer.status,
+      };
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        userId: outcome.userId,
+        action: 'transfer.status_change',
+        resourceType: 'Transfer',
+        resourceId: transferId,
+        metadata: {
+          providerReference: outcome.providerReference,
+          fromStatus: outcome.fromStatus,
+          toStatus: 'SUCCEEDED',
+          executionFinal: outcome.becameFinal,
+        },
+      },
     });
     if (outcome.executionId && outcome.becameFinal) await this.sendSplitCompletedEmail(outcome.executionId);
   }
@@ -749,7 +795,7 @@ export class SalaryService {
       const allowed =
         from === 'PENDING' || from === 'PROCESSING' || (from === 'SUCCEEDED' && status === 'REVERSED');
       if (!allowed) {
-        return { becameFinal: false, executionId: null as string | null, notify: null };
+        return { becameFinal: false, executionId: null as string | null, notify: null, fromStatus: from, changed: false };
       }
 
       const ledger = new LedgerService(tx);
@@ -813,6 +859,8 @@ export class SalaryService {
       return {
         becameFinal,
         executionId,
+        fromStatus: from,
+        changed: true,
         notify: {
           userId: transfer.userId,
           amount: transfer.amount,
@@ -820,6 +868,22 @@ export class SalaryService {
         },
       };
     });
+
+    if (outcome.changed) {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: outcome.notify?.userId,
+          action: status === 'REVERSED' ? 'transfer.reversal' : 'transfer.status_change',
+          resourceType: 'Transfer',
+          resourceId: transferId,
+          metadata: {
+            fromStatus: outcome.fromStatus,
+            toStatus: status,
+            executionFinal: outcome.becameFinal,
+          },
+        },
+      });
+    }
 
     const notify = outcome.notify;
     if (notify) {

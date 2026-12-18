@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import type { AppConfig } from '../config/env.js';
+import type { SessionCache } from '../lib/session-cache.js';
 import type { PaymentProvider } from '../providers/payment/types.js';
 import type { KycProvider } from '../providers/kyc/types.js';
 import type { EmailService } from '../services/email.service.js';
@@ -15,6 +16,7 @@ export interface AuthUser {
 declare module 'fastify' {
   interface FastifyInstance {
     config: AppConfig;
+    sessionCache: SessionCache;
     prisma: PrismaClient;
     paymentProvider: PaymentProvider;
     kycProvider: KycProvider;

@@ -25,7 +25,13 @@ services:
       - key: HASH_PEPPER
         generateValue: true
       - key: CORS_ORIGINS
-        value: '*'
+        sync: false
+      - key: TRUST_PROXY
+        value: '1'
+      - key: WEBHOOK_MAX_ATTEMPTS
+        value: '8'
+      - key: WEBHOOK_MAX_MANUAL_RETRIES
+        value: '5'
       - key: PAYMENT_PROVIDER
         value: hepaid
       - key: HEPAID_BASE_URL

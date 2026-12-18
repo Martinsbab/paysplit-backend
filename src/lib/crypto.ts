@@ -30,10 +30,12 @@ export interface AccessTokenPayload {
   sub: string;
   role: 'USER' | 'ADMIN';
   type: 'access';
+  /** Session id (token family). Revoking the session invalidates the token. */
+  sid: string;
 }
 
 export function signAccessToken(
-  payload: { sub: string; role: 'USER' | 'ADMIN' },
+  payload: { sub: string; role: 'USER' | 'ADMIN'; sid: string },
   secret: string,
   ttlSeconds: number,
 ): string {
@@ -42,7 +44,7 @@ export function signAccessToken(
 
 export function verifyAccessToken(token: string, secret: string): AccessTokenPayload {
   const decoded = jwt.verify(token, secret) as AccessTokenPayload;
-  if (decoded.type !== 'access' || !decoded.sub) {
+  if (decoded.type !== 'access' || !decoded.sub || !decoded.sid) {
     throw new Error('Invalid token type');
   }
   return decoded;

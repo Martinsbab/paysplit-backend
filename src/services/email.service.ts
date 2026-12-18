@@ -31,8 +31,11 @@ export class EmailService {
     private readonly config: AppConfig,
     private readonly prisma: PrismaClient,
     private readonly logger: { info: (o: unknown, m?: string) => void; warn: (o: unknown, m?: string) => void } = console,
+    transporter?: Transporter,
   ) {
-    if (config.emailDriver === 'smtp' && config.zeptoUser && config.zeptoPass) {
+    if (transporter) {
+      this.transporter = transporter;
+    } else if (config.emailDriver === 'smtp' && config.zeptoUser && config.zeptoPass) {
       this.transporter = nodemailer.createTransport({
         host: config.zeptoHost,
         port: config.zeptoPort,
@@ -49,8 +52,9 @@ export class EmailService {
         return;
       }
       if (this.config.emailDriver === 'console' || !this.transporter) {
+        // Never log message bodies, recipient addresses, tokens or credentials.
         this.logger.info(
-          { to: input.to, template: input.template, subject: input.subject, text: input.text },
+          { template: input.template, subject: input.subject },
           '[email:console] transactional email not sent (no SMTP transport configured)',
         );
         await this.record(input, 'SKIPPED');
@@ -65,9 +69,14 @@ export class EmailService {
       });
       await this.record(input, 'SENT', info.messageId);
     } catch (err) {
-      this.logger.warn({ err: (err as Error).message, template: input.template }, 'email delivery failed');
+      // Log only the template and error class name: SMTP errors can contain
+      // credentials or addresses. The full message is stored in EmailLog.
+      this.logger.warn(
+        { template: input.template, errorName: (err as Error)?.name ?? 'Error' },
+        'email delivery failed',
+      );
       try {
-        await this.record(input, 'FAILED', undefined, (err as Error).message);
+        await this.record(input, 'FAILED', undefined, (err as Error)?.message ?? 'Email delivery failed');
       } catch {
         // Never propagate email errors.
       }

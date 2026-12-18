@@ -19,6 +19,8 @@
     "prisma:migrate:dev": "prisma migrate dev",
     "openapi:export": "tsx scripts/export-openapi.ts",
     "demo": "tsx scripts/demo.ts",
+    "worker:webhooks": "node dist/worker.js",
+    "worker:webhooks:dev": "tsx src/worker.ts",
     "prisma:seed": "tsx prisma/seed.ts",
     "db:local": "tsx scripts/local-db.ts"
   },
@@ -39,6 +41,7 @@
     "fastify-type-provider-zod": "^4.0.2",
     "jsonwebtoken": "^9.0.2",
     "nodemailer": "^6.10.0",
+    "prisma": "^6.3.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {
@@ -50,7 +53,6 @@
     "embedded-postgres": "^17.4.0-beta.15",
     "eslint": "^9.19.0",
     "pino-pretty": "^13.0.0",
-    "prisma": "^6.3.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.23.0",

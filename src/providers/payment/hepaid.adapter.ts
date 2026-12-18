@@ -32,7 +32,8 @@ const TRANSFER_STATUS: Record<string, ProviderTransferStatus> = {
   Reversed: 'REVERSED',
 };
 
-const DEFINITIVE_HTTP = new Set([400, 401, 403, 404, 409, 422]);
+// 409 (idempotency_in_progress) is ambiguous: a retry with the same key is safe.
+const DEFINITIVE_HTTP = new Set([400, 401, 403, 404, 422]);
 
 export class HePaidAdapter implements PaymentProvider {
   readonly name = 'hepaid';

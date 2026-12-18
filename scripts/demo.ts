@@ -5,6 +5,7 @@
  * Prerequisites: PostgreSQL running (see README quick start) with migrations applied.
  * Usage: DATABASE_URL=postgresql://paysplit:paysplit@localhost:5433/paysplit?schema=public npm run demo
  */
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { PrismaClient } from '@prisma/client';
 import { buildApp } from '../src/app.js';
@@ -67,7 +68,8 @@ async function main() {
   const get = (url: string, token: string) =>
     app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
 
-  const email = `demo_${Date.now()}@example.com`;
+  const runId = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const email = `demo_${runId}@example.com`;
   step(1, 'Register user and verify email');
   const reg = await post('/api/v1/auth/register', {
     email,
@@ -133,20 +135,20 @@ async function main() {
 
   step(8, 'Salary arrives in collection account -> signed HePaid wallet.credited webhook');
   pay.addIncomingPayment({
-    reference: `sal_${Date.now()}`,
+    reference: `sal_${runId}`,
     walletId: account.providerWalletId,
     amountKobo: 60_000_000,
     senderName: 'ACME EMPLOYER LTD',
   });
   const paymentRef = [...pay.incoming.keys()][0];
   const event = {
-    id: `evt_${Date.now()}`,
+    id: `evt_${runId}`,
     type: 'wallet.credited',
     createdAt: new Date().toISOString(),
     mode: 'Test',
     data: {
       transaction: {
-        id: `hptx_${Date.now()}`,
+        id: `hptx_${runId}`,
         reference: paymentRef,
         status: 'Succeeded',
         amount: 60_000_000,
@@ -195,7 +197,7 @@ async function main() {
   const motherTransfer = execution.transfers.find((t: any) => t.recipientAccountName === 'RESOLVED 0123456789');
   pay.setTransferStatus(motherTransfer.providerReference, 'SUCCEEDED');
   const okEvent = JSON.stringify({
-    id: `evt_ok_${Date.now()}`,
+    id: `evt_ok_${runId}`,
     type: 'transfer.succeeded',
     createdAt: new Date().toISOString(),
     mode: 'Test',
@@ -214,7 +216,7 @@ async function main() {
   const brotherTransfer = execution.transfers.find((t: any) => t.recipientAccountName === 'RESOLVED 0987654321');
   pay.setTransferStatus(brotherTransfer.providerReference, 'FAILED', 'Bank rejected the account');
   const failEvent = JSON.stringify({
-    id: `evt_fail_${Date.now()}`,
+    id: `evt_fail_${runId}`,
     type: 'transfer.failed',
     createdAt: new Date().toISOString(),
     mode: 'Test',

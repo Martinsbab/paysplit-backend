@@ -3,13 +3,13 @@ import type { AppConfig } from '../../config/env.js';
 import { EmailService } from '../../services/email.service.js';
 import {
   hashPassword,
-  newId,
   randomToken,
   sha256,
   signAccessToken,
   verifyPassword,
 } from '../../lib/crypto.js';
 import { conflict, unauthorized, badRequest, notFound } from '../../lib/errors.js';
+import { SessionCache } from '../../lib/session-cache.js';
 
 export interface AuthTokens {
   accessToken: string;
@@ -50,24 +50,33 @@ export class AuthService {
     private readonly prisma: PrismaClient,
     private readonly config: AppConfig,
     private readonly email: EmailService,
+    private readonly sessionCache: SessionCache = new SessionCache(config.sessionCacheTtlMs),
   ) {}
 
   private async issueTokens(
     user: Pick<User, 'id' | 'role'>,
-    meta: { userAgent?: string; ip?: string; familyId?: string } = {},
+    meta: { userAgent?: string; ip?: string; sessionId?: string; expiresAt?: Date } = {},
   ): Promise<AuthTokens> {
+    const expiresAt =
+      meta.expiresAt ?? new Date(Date.now() + this.config.refreshTokenTtlDays * 24 * 60 * 60 * 1000);
+    let sessionId = meta.sessionId;
+    if (!sessionId) {
+      const session = await this.prisma.session.create({
+        data: { userId: user.id, expiresAt },
+      });
+      sessionId = session.id;
+    }
     const accessToken = signAccessToken(
-      { sub: user.id, role: user.role },
+      { sub: user.id, role: user.role, sid: sessionId },
       this.config.jwtSecret,
       this.config.jwtAccessTtlSeconds,
     );
     const refreshToken = randomToken(48);
-    const expiresAt = new Date(Date.now() + this.config.refreshTokenTtlDays * 24 * 60 * 60 * 1000);
     await this.prisma.refreshToken.create({
       data: {
         userId: user.id,
         tokenHash: sha256(refreshToken),
-        familyId: meta.familyId ?? newId(),
+        familyId: sessionId,
         expiresAt,
         userAgent: meta.userAgent?.slice(0, 255) ?? null,
         ip: meta.ip ?? null,
@@ -112,7 +121,7 @@ export class AuthService {
       throw err;
     }
 
-    const tokens = await this.issueTokens(user, { familyId: newId() });
+    const tokens = await this.issueTokens(user);
     const verification = await this.createEmailVerification(user.id);
     await this.email.send({
       to: user.email,
@@ -150,17 +159,29 @@ export class AuthService {
     return { user: toPublicUser(user), tokens };
   }
 
+  private async revokeSession(sessionId: string): Promise<void> {
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.session.updateMany({
+        where: { id: sessionId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { familyId: sessionId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    ]);
+    this.sessionCache.invalidateSession(sessionId);
+  }
+
   async refresh(refreshToken: string, meta: { userAgent?: string; ip?: string } = {}): Promise<AuthTokens> {
     const tokenHash = sha256(refreshToken);
     const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
     if (!stored) throw unauthorized('Invalid refresh token.', 'invalid_refresh_token');
 
     if (stored.revokedAt) {
-      // Reuse of a rotated token: revoke the whole family (possible theft).
-      await this.prisma.refreshToken.updateMany({
-        where: { familyId: stored.familyId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      // Reuse of a rotated token: revoke the whole session (possible theft).
+      await this.revokeSession(stored.familyId);
       throw unauthorized('Refresh token has been revoked.', 'invalid_refresh_token');
     }
     if (stored.expiresAt.getTime() <= Date.now()) {
@@ -168,31 +189,55 @@ export class AuthService {
     }
     const user = await this.prisma.user.findUnique({ where: { id: stored.userId } });
     if (!user || !user.isActive) throw unauthorized('Account is not active.', 'invalid_refresh_token');
+    const session = await this.prisma.session.findUnique({ where: { id: stored.familyId } });
+    if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+      throw unauthorized('Session has been revoked.', 'invalid_refresh_token');
+    }
 
     const newRefresh = randomToken(48);
     const newExpiry = new Date(Date.now() + this.config.refreshTokenTtlDays * 24 * 60 * 60 * 1000);
     const newHash = sha256(newRefresh);
+
+    // Atomic rotation: only one concurrent request can move this token from
+    // active to revoked. The loser is treated as reuse and revokes the session.
+    let won = false;
+    try {
+      won = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.refreshToken.updateMany({
+          where: { id: stored.id, revokedAt: null, expiresAt: { gt: new Date() } },
+          data: { revokedAt: new Date(), replacedByHash: newHash },
+        });
+        if (updated.count === 0) return false;
+        await tx.refreshToken.create({
+          data: {
+            userId: user.id,
+            tokenHash: newHash,
+            familyId: stored.familyId,
+            expiresAt: newExpiry,
+            userAgent: meta.userAgent?.slice(0, 255) ?? null,
+            ip: meta.ip ?? null,
+          },
+        });
+        return true;
+      });
+    } catch {
+      won = false;
+    }
+    if (!won) {
+      await this.revokeSession(stored.familyId);
+      throw unauthorized('Refresh token has been revoked.', 'invalid_refresh_token');
+    }
+
+    // Update the session expiry alongside the refresh token lifetime.
+    await this.prisma.session.updateMany({
+      where: { id: stored.familyId, revokedAt: null },
+      data: { expiresAt: newExpiry },
+    });
     const accessToken = signAccessToken(
-      { sub: user.id, role: user.role },
+      { sub: user.id, role: user.role, sid: stored.familyId },
       this.config.jwtSecret,
       this.config.jwtAccessTtlSeconds,
     );
-    await this.prisma.$transaction([
-      this.prisma.refreshToken.update({
-        where: { id: stored.id },
-        data: { revokedAt: new Date(), replacedByHash: newHash },
-      }),
-      this.prisma.refreshToken.create({
-        data: {
-          userId: user.id,
-          tokenHash: newHash,
-          familyId: stored.familyId,
-          expiresAt: newExpiry,
-          userAgent: meta.userAgent?.slice(0, 255) ?? null,
-          ip: meta.ip ?? null,
-        },
-      }),
-    ]);
     return {
       accessToken,
       refreshToken: newRefresh,
@@ -205,19 +250,25 @@ export class AuthService {
   async logout(refreshToken: string): Promise<void> {
     const tokenHash = sha256(refreshToken);
     const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
-    if (stored && !stored.revokedAt) {
-      await this.prisma.refreshToken.update({
-        where: { id: stored.id },
-        data: { revokedAt: new Date() },
-      });
+    if (stored) {
+      // Logout ends the whole session (access token and all rotated refresh tokens).
+      await this.revokeSession(stored.familyId);
     }
   }
 
   async logoutAll(userId: string): Promise<void> {
-    await this.prisma.refreshToken.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.session.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    ]);
+    this.sessionCache.invalidateUser(userId);
   }
 
   private async createEmailVerification(userId: string): Promise<{ token: string }> {
@@ -295,20 +346,26 @@ export class AuthService {
       throw badRequest('invalid_token', 'Password reset token is invalid or expired.');
     }
     const passwordHash = await hashPassword(newPassword);
+    const now = new Date();
     await this.prisma.$transaction([
       this.prisma.passwordResetToken.update({
         where: { id: record.id },
-        data: { usedAt: new Date() },
+        data: { usedAt: now },
       }),
       this.prisma.user.update({
         where: { id: record.userId },
         data: { passwordHash },
       }),
+      this.prisma.session.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
       this.prisma.refreshToken.updateMany({
         where: { userId: record.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
+        data: { revokedAt: now },
       }),
     ]);
+    this.sessionCache.invalidateUser(record.userId);
     await this.email.send({
       to: (await this.prisma.user.findUniqueOrThrow({ where: { id: record.userId } })).email,
       userId: record.userId,

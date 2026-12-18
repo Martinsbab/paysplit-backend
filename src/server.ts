@@ -2,10 +2,9 @@ import { buildApp } from './app.js';
 import { loadConfig } from './config/env.js';
 import { disconnectPrisma } from './lib/prisma.js';
 
-const WEBHOOK_RECOVERY_INTERVAL_MS = 30_000;
-
 async function main() {
   const config = loadConfig();
+  const WEBHOOK_RECOVERY_INTERVAL_MS = config.webhookRecoveryIntervalMs;
   const app = await buildApp({ config });
   let recoveryTimer: NodeJS.Timeout | null = null;
   let recovering = false;

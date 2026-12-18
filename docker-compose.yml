@@ -28,7 +28,8 @@ services:
       PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:3000}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       HASH_PEPPER: ${HASH_PEPPER:?set HASH_PEPPER}
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3001}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       PAYMENT_PROVIDER: hepaid
       HEPAID_BASE_URL: ${HEPAID_BASE_URL:-https://hepaid-be-dev-14573850302.europe-west1.run.app}
       HEPAID_SECRET_KEY: ${HEPAID_SECRET_KEY:-}

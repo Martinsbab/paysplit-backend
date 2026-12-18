@@ -35,20 +35,16 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         tags: ['Webhooks'],
         summary: 'Dojah KYC callback receiver',
         description:
-          'Optional callback for hosted Dojah flows. Requires the X-Dojah-Signature header to match DOJAH_WEBHOOK_SECRET.',
+          'Dojah KYC callback. Requires x-dojah-signature: hex HMAC-SHA256 of the raw request body keyed with DOJAH_WEBHOOK_SECRET, checked in constant time. Duplicate deliveries are ignored and a callback can never promote a verification to VERIFIED without direct provider verification.',
         body: z.any(),
       },
     },
     async (request) => {
-      const body = (request.body ?? {}) as {
-        providerReference?: string;
-        reference?: string;
-        status?: string;
-        verified?: boolean;
-        type?: string;
-      };
+      const rawBody =
+        request.rawBody ??
+        (typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}));
       const signature = request.headers['x-dojah-signature'] as string | undefined;
-      const result = await kyc.handleCallback(body, signature);
+      const result = await kyc.handleCallback(rawBody, signature);
       return serialize({ success: true as const, data: result });
     },
   );

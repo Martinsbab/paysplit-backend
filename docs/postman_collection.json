@@ -1625,7 +1625,7 @@
                 "hepaid"
               ]
             },
-            "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events and executes splits automatically."
+            "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events using the net credited amount (gross minus HePaid fee when the recipient bears it) and executes splits automatically. Transient processing failures return HTTP 503 while the event is stored in a retryable state; permanent failures return HTTP 200 with status FAILED."
           }
         },
         {
@@ -1654,7 +1654,205 @@
                 "dojah"
               ]
             },
-            "description": "Optional callback for hosted Dojah flows. Requires the X-Dojah-Signature header to match DOJAH_WEBHOOK_SECRET."
+            "description": "Dojah KYC callback. Requires x-dojah-signature: hex HMAC-SHA256 of the raw request body keyed with DOJAH_WEBHOOK_SECRET, checked in constant time. Duplicate deliveries are ignored and a callback can never promote a verification to VERIFIED without direct provider verification."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        {
+          "name": "List webhook events with operational metadata (ADMIN only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/webhooks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "webhooks"
+              ]
+            },
+            "description": "Safe operational monitoring for stored webhook events. Returns metadata only; raw payloads and provider secrets are never exposed. Supports status, event type, date range, attempt count, due-for-retry, failed and investigation filters."
+          }
+        },
+        {
+          "name": "Bulk operational webhook visibility (ADMIN only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/webhooks/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "webhooks",
+                "summary"
+              ]
+            },
+            "description": "Counts and safe metadata for events awaiting retry, stuck in processing, permanently failed, retry-exhausted or requiring manual investigation. There is no unrestricted bulk retry endpoint."
+          }
+        },
+        {
+          "name": "Get safe webhook diagnostic detail (ADMIN only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/webhooks/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "webhooks",
+                ":id"
+              ]
+            },
+            "description": "Returns event metadata, safe redacted payload summary, processing history, attempt counts, error category, retry schedule and related salary event/transfer references. Sensitive personal data and provider secrets are redacted."
+          }
+        },
+        {
+          "name": "Manually retry a FAILED or RETRYING webhook event (ADMIN only)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/webhooks/:id/retry",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "webhooks",
+                ":id",
+                "retry"
+              ]
+            },
+            "description": "Explicit, audited administrator retry. The event must be FAILED or RETRYING and not currently locked. Retrying reuses the idempotent processing pipeline (including provider payment verification); it never bypasses financial controls and never duplicates salary events, ledger entries or payouts. A reason is required and the administrator is recorded.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"<string>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Run salary-cycle checks for all active schedules",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/salary-cycles/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "salary-cycles",
+                "run"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Verify double-entry balance and wallet reconciliation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/ledger/reconcile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "ledger",
+                "reconcile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Reconcile any transfer with the payment provider",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/transfers/:id/reconcile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "transfers",
+                ":id",
+                "reconcile"
+              ]
+            }
           }
         }
       ]
@@ -1766,87 +1964,6 @@
                 "v1",
                 "salary-schedules",
                 "cycles"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "Admin",
-      "item": [
-        {
-          "name": "Run salary-cycle checks for all active schedules",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/salary-cycles/run",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "admin",
-                "salary-cycles",
-                "run"
-              ]
-            }
-          }
-        },
-        {
-          "name": "Verify double-entry balance and wallet reconciliation",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/ledger/reconcile",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "admin",
-                "ledger",
-                "reconcile"
-              ]
-            }
-          }
-        },
-        {
-          "name": "Reconcile any transfer with the payment provider",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/admin/transfers/:id/reconcile",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "admin",
-                "transfers",
-                ":id",
-                "reconcile"
               ]
             }
           }

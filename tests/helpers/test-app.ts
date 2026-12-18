@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { buildApp } from '../../src/app.js';
 import type { AppConfig } from '../../src/config/env.js';
 import { createPrismaClient } from '../../src/lib/prisma.js';
+import type { EmailService } from '../../src/services/email.service.js';
 import { FakeKycProvider, FakePaymentProvider } from './fakes.js';
 
 export const TEST_WEBHOOK_SECRET = 'whsec_test_secret_123';
@@ -18,6 +19,7 @@ export const testConfig: Partial<AppConfig> = {
   refreshTokenTtlDays: 30,
   hashPepper: 'test-hash-pepper-long-enough',
   corsOrigins: ['*'],
+  trustProxy: false,
   paymentProvider: 'hepaid',
   hepaidBaseUrl: 'https://hepaid.test',
   hepaidSecretKey: '',
@@ -31,6 +33,13 @@ export const testConfig: Partial<AppConfig> = {
   emailFrom: 'PaySplit <no-reply@paysplit.test>',
   kycUnverifiedMaxSalaryKobo: 5_000_000,
   rateLimitEnabled: false,
+  webhookMaxAttempts: 8,
+  webhookBaseBackoffMs: 5_000,
+  webhookMaxBackoffMs: 900_000,
+  webhookStaleLockMs: 120_000,
+  webhookRecoveryIntervalMs: 30_000,
+  webhookMaxManualRetries: 5,
+  sessionCacheTtlMs: 5_000,
 };
 
 export interface TestContext {
@@ -41,7 +50,9 @@ export interface TestContext {
   close: () => Promise<void>;
 }
 
-export async function createTestApp(options: { prisma?: PrismaClient } = {}): Promise<TestContext> {
+export async function createTestApp(
+  options: { prisma?: PrismaClient; emailService?: EmailService } = {},
+): Promise<TestContext> {
   const prisma = options.prisma ?? createPrismaClient(TEST_DB_URL);
   const config = { ...testConfig } as AppConfig;
   // Build the app once to get resolved config, then pass fake providers.
@@ -54,6 +65,7 @@ export async function createTestApp(options: { prisma?: PrismaClient } = {}): Pr
     prisma,
     paymentProvider: pay,
     kycProvider: kyc,
+    emailService: options.emailService,
     logger: false,
   });
   await app.ready();

@@ -14,13 +14,23 @@ interface HePaidEvent {
   data?: Record<string, any>;
 }
 
+export type WebhookTrigger = 'PROVIDER' | 'WORKER' | 'ADMIN';
+
+export interface AttemptContext {
+  trigger: WebhookTrigger;
+  actorUserId?: string;
+  reason?: string;
+}
+
 export interface WebhookHandleResult {
   received: true;
   duplicate: boolean;
-  status: 'PROCESSED' | 'IGNORED' | 'FAILED' | 'PROCESSING';
+  status: 'PROCESSED' | 'IGNORED' | 'FAILED' | 'PROCESSING' | 'RETRYING';
   note?: string;
+  errorCategory?: string;
   executionId?: string;
   salaryEventId?: string;
+  retryAt?: string;
 }
 
 export interface WebhookRecoverySummary {
@@ -31,14 +41,31 @@ export interface WebhookRecoverySummary {
   retried: number;
 }
 
-/** A lock older than this is considered abandoned (e.g. the process crashed). */
-const STALE_LOCK_MS = 2 * 60 * 1000;
-const BASE_BACKOFF_MS = 5_000;
-const MAX_BACKOFF_MS = 15 * 60 * 1000;
+export interface WebhookRetryPolicy {
+  maxAttempts: number;
+  baseBackoffMs: number;
+  maxBackoffMs: number;
+  staleLockMs: number;
+  maxManualRetries: number;
+}
 
-function nextBackoffMs(attempts: number): number {
-  const exponent = Math.max(0, attempts - 1);
-  return Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** exponent);
+export function classifyWebhookError(err: unknown): string {
+  if (err instanceof ProviderApiError) {
+    if (err.code === 'invalid_provider_payload' || err.code === 'invalid_payload') {
+      return 'invalid_payload';
+    }
+    if (err.code === 'network_error' || err.code === 'timeout') {
+      return /timeout|abort/i.test(err.message) ? 'timeout' : 'provider_error';
+    }
+    return 'provider_error';
+  }
+  if (err instanceof AppError) {
+    return err.statusCode >= 500 ? 'server_error' : 'business_rule';
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  if (/database|prisma|simulated database failure/i.test(message)) return 'database_error';
+  if (/timeout|aborted/i.test(message)) return 'timeout';
+  return 'unknown';
 }
 
 /**
@@ -54,6 +81,7 @@ function isTransientError(err: unknown): boolean {
 
 export class WebhookService {
   private readonly salary: SalaryService;
+  readonly retryPolicy: WebhookRetryPolicy;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -62,6 +90,18 @@ export class WebhookService {
     private readonly email: EmailService,
   ) {
     this.salary = new SalaryService(prisma, config, paymentProvider, email);
+    this.retryPolicy = {
+      maxAttempts: config.webhookMaxAttempts ?? 8,
+      baseBackoffMs: config.webhookBaseBackoffMs ?? 5_000,
+      maxBackoffMs: config.webhookMaxBackoffMs ?? 900_000,
+      staleLockMs: config.webhookStaleLockMs ?? 120_000,
+      maxManualRetries: config.webhookMaxManualRetries ?? 5,
+    };
+  }
+
+  private nextBackoffMs(attempts: number): number {
+    const exponent = Math.max(0, attempts - 1);
+    return Math.min(this.retryPolicy.maxBackoffMs, this.retryPolicy.baseBackoffMs * 2 ** exponent);
   }
 
   /**
@@ -72,7 +112,7 @@ export class WebhookService {
    * completed events are ignored, in-flight duplicates are not processed twice,
    * and transient failures leave the event in RETRYING with a non-2xx response
    * (HePaid retries up to 8 times) while the internal recovery worker also
-   * retries it until it succeeds.
+   * retries it with exponential backoff until the configured attempt limit.
    */
   async handleHePaid(rawBody: string, signatureHeader: string | undefined): Promise<WebhookHandleResult> {
     if (!this.config.hepaidWebhookSecret) {
@@ -119,11 +159,12 @@ export class WebhookService {
     }
 
     const now = new Date();
-    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
+    const staleBefore = new Date(now.getTime() - this.retryPolicy.staleLockMs);
     const claim = await this.prisma.webhookEvent.updateMany({
       where: {
         id: stored.id,
         status: { in: ['RECEIVED', 'RETRYING'] },
+        attempts: { lt: this.retryPolicy.maxAttempts },
         OR: [{ lockedAt: null }, { lockedAt: { lt: staleBefore } }],
       },
       data: {
@@ -139,26 +180,49 @@ export class WebhookService {
     }
 
     const claimed = await this.prisma.webhookEvent.findUniqueOrThrow({ where: { id: stored.id } });
-    const result = await this.attemptProcessing(claimed, true);
-    // When throwOnTransient is true a retryable failure throws instead of returning null.
+    const result = await this.processClaimedEvent(claimed, { trigger: 'PROVIDER' }, true);
     return result as WebhookHandleResult;
+  }
+
+  /**
+   * Run the idempotent processing pipeline for an already-claimed event row.
+   * Used by provider delivery, the recovery worker and administrator retries.
+   */
+  async processClaimedEvent(
+    row: WebhookEvent,
+    context: AttemptContext,
+    throwOnTransient: boolean,
+  ): Promise<WebhookHandleResult | null> {
+    const attempt = await this.prisma.webhookAttempt.create({
+      data: {
+        webhookEventId: row.id,
+        attemptNumber: row.attempts,
+        trigger: context.trigger,
+        status: 'STARTED',
+        actorUserId: context.actorUserId ?? null,
+        reason: context.reason ?? null,
+      },
+    });
+    return this.attemptProcessing(row, context, attempt.id, throwOnTransient);
   }
 
   /**
    * Durable internal recovery. Processes stored events that are due for retry
    * (including events left in RECEIVED by a crash and events whose provider
    * retries have stopped). Safe to run repeatedly and concurrently with
-   * provider deliveries because both paths use the same atomic claim.
+   * provider deliveries and across multiple app instances because every path
+   * uses the same atomic database claim and persisted nextAttemptAt.
    */
   async processDueEvents(
     options: { now?: Date; limit?: number } = {},
   ): Promise<WebhookRecoverySummary> {
     const now = options.now ?? new Date();
-    const staleBefore = new Date(now.getTime() - STALE_LOCK_MS);
+    const staleBefore = new Date(now.getTime() - this.retryPolicy.staleLockMs);
     const due = await this.prisma.webhookEvent.findMany({
       where: {
         provider: 'hepaid',
         status: { in: ['RECEIVED', 'RETRYING'] },
+        attempts: { lt: this.retryPolicy.maxAttempts },
         AND: [
           { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
           { OR: [{ lockedAt: null }, { lockedAt: { lt: staleBefore } }] },
@@ -181,6 +245,7 @@ export class WebhookService {
         where: {
           id: row.id,
           status: { in: ['RECEIVED', 'RETRYING'] },
+          attempts: { lt: this.retryPolicy.maxAttempts },
           AND: [
             { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
             { OR: [{ lockedAt: null }, { lockedAt: { lt: staleBefore } }] },
@@ -198,7 +263,7 @@ export class WebhookService {
       summary.attempted += 1;
       const claimed = await this.prisma.webhookEvent.findUniqueOrThrow({ where: { id: row.id } });
       try {
-        const result = await this.attemptProcessing(claimed, false);
+        const result = await this.processClaimedEvent(claimed, { trigger: 'WORKER' }, false);
         if (!result) {
           summary.retried += 1;
         } else if (result.status === 'PROCESSED') {
@@ -223,6 +288,7 @@ export class WebhookService {
         duplicate: true,
         status: row.status,
         note: row.error ?? undefined,
+        errorCategory: row.errorCategory ?? undefined,
       };
     }
     // Event is currently being processed by another worker/delivery. It is
@@ -233,27 +299,47 @@ export class WebhookService {
 
   private async attemptProcessing(
     row: WebhookEvent,
+    context: AttemptContext,
+    attemptId: string,
     throwOnTransient: boolean,
   ): Promise<WebhookHandleResult | null> {
     const event = row.payload as unknown as HePaidEvent;
     try {
       const result = await this.processEvent(event);
-      await this.finishEvent(row.id, result.status, result.note ?? null);
-      return { received: true, duplicate: false, ...result };
+      const errorCategory = result.status === 'FAILED' ? 'business_rule' : null;
+      await this.finishEvent(row.id, result.status, result.note ?? null, errorCategory);
+      await this.finishAttempt(attemptId, result.status, errorCategory, result.note ?? null);
+      return {
+        received: true,
+        duplicate: false,
+        ...result,
+        errorCategory: errorCategory ?? undefined,
+      };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Webhook processing failed';
+      const category = classifyWebhookError(err);
       if (isTransientError(err)) {
-        const nextAttemptAt = new Date(Date.now() + nextBackoffMs(row.attempts));
+        if (row.attempts >= this.retryPolicy.maxAttempts) {
+          // Dead-letter: automatic retries exhausted. An administrator can
+          // inspect the event and request an explicit safe manual retry.
+          const note = `Retry attempts exhausted (${category}): ${message}`;
+          await this.finishEvent(row.id, 'FAILED', note, 'retry_exhausted');
+          await this.finishAttempt(attemptId, 'FAILED', 'retry_exhausted', note);
+          return { received: true, duplicate: false, status: 'FAILED', note, errorCategory: 'retry_exhausted' };
+        }
+        const nextAttemptAt = new Date(Date.now() + this.nextBackoffMs(row.attempts));
         await this.prisma.webhookEvent.update({
           where: { id: row.id },
           data: {
             status: 'RETRYING',
             error: message.slice(0, 500),
+            errorCategory: category,
             nextAttemptAt,
             lockedAt: null,
             processedAt: null,
           },
         });
+        await this.finishAttempt(attemptId, 'RETRYING', category, message);
         if (throwOnTransient) {
           throw new AppError(
             503,
@@ -262,26 +348,53 @@ export class WebhookService {
             { eventId: row.eventId, attempts: row.attempts, retryAt: nextAttemptAt.toISOString() },
           );
         }
-        return null;
+        return {
+          received: true,
+          duplicate: false,
+          status: 'RETRYING',
+          note: message,
+          errorCategory: category,
+          retryAt: nextAttemptAt.toISOString(),
+        };
       }
 
       // Permanent validation/business failure: stop provider retries but keep
       // the failed event and reason for audit and manual investigation.
-      await this.finishEvent(row.id, 'FAILED', message);
-      return { received: true, duplicate: false, status: 'FAILED', note: message };
+      await this.finishEvent(row.id, 'FAILED', message, category);
+      await this.finishAttempt(attemptId, 'FAILED', category, message);
+      return { received: true, duplicate: false, status: 'FAILED', note: message, errorCategory: category };
     }
+  }
+
+  private async finishAttempt(
+    attemptId: string,
+    status: string,
+    errorCategory: string | null,
+    error: string | null,
+  ): Promise<void> {
+    await this.prisma.webhookAttempt.update({
+      where: { id: attemptId },
+      data: {
+        status,
+        errorCategory,
+        error: error ? error.slice(0, 500) : null,
+        finishedAt: new Date(),
+      },
+    });
   }
 
   private async finishEvent(
     id: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
     note: string | null,
+    errorCategory: string | null,
   ): Promise<void> {
     await this.prisma.webhookEvent.update({
       where: { id },
       data: {
         status,
         error: note ? note.slice(0, 500) : null,
+        errorCategory,
         processedAt: new Date(),
         lockedAt: null,
         nextAttemptAt: null,

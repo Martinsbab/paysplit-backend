@@ -60,7 +60,7 @@ flowchart LR
 | `splits` | `/split-rules/*` | `SplitRuleService`, pure `split-engine.ts` | Rule validation, CRUD, preview, deterministic allocation calculation |
 | `salary` | `/salary-events/*`, `/split-executions/*`, `/transfers/*` | `SalaryService` | Payment verification, salary registration, split execution, transfer lifecycle, reconciliation |
 | `transactions` | `/transactions`, `/balances`, `/statements`, `/dashboard/summary` | `LedgerService` | Ledger queries, statements, summaries |
-| `webhooks` | `/webhooks/hepaid`, `/webhooks/dojah` | `WebhookService`, `KycService` | Signature verification, replay protection, event dispatch |
+| `webhooks` | `/webhooks/hepaid`, `/webhooks/dojah`, `/admin/webhooks/*` | `WebhookService`, `AdminWebhookService`, `KycService` | Signature verification, durable retry/recovery, attempt history, admin monitoring and safe manual retry |
 | `scheduling` | `/salary-schedules/*`, `/admin/*` | `SchedulingService` | Monthly cycles, due checks, admin reconciliation |
 | `services` | — | `LedgerService`, `EmailService` | Balanced journal posting, account balances, transactional email |
 | `providers` | — | `HePaidAdapter`, `DojahAdapter` | Isolate all provider-specific HTTP and payload details |
@@ -159,7 +159,7 @@ sequenceDiagram
     API-->>HePaid: 200 duplicate
   end
   API->>DB: Find CollectionAccount by wallet reference/id
-  API->>HePaid: GET /v1/transactions/{reference} (verify)
+  API->>HePaid: POST /v1/transactions/{reference}/verify (fresh Idempotency-Key)
   HePaid-->>API: status Succeeded, amountPaid, walletId
   API->>DB: Create/return SalaryEvent VERIFIED
   API->>DB: TX: claim event, post salary journal, create execution + snapshot
@@ -227,24 +227,29 @@ totalAmount = savingsAmount + beneficiaryAmount + reservedAmount + retainedAmoun
 
 ## Security architecture
 
-- Access JWT (`sub`, `role`, `type=access`, 15 min default) verified on each protected route; the user row is reloaded so disabled accounts and role/KYC changes apply immediately.
-- Refresh tokens are 48 random bytes; only SHA-256 hashes are stored. Rotation replaces the old token; presenting a revoked token revokes the entire token family.
+- Access JWT (`sub`, `role`, `type=access`, `sid`, 15 min default) is verified on each protected route. `sid` identifies a `Session` row. Logout revokes that session and its refresh tokens; logout-all and password reset revoke all user sessions. The auth decorator checks session validity through a short-lived in-process cache (`SESSION_CACHE_TTL_MS`, default 5 s, revoked entries cached immediately in this process; other instances converge within the TTL) and reloads the user row so disabled accounts and role/KYC changes apply immediately.
+- Refresh tokens are 48 random bytes; only SHA-256 hashes are stored and each token belongs to a session (`familyId = session.id`). Rotation is atomic (`UPDATE refresh_tokens SET revokedAt=... WHERE id=? AND revokedAt IS NULL AND expiresAt > now`); only one concurrent request can win. A loser or any reuse of a rotated token revokes the whole session (possible theft).
 - Ownership: all resource queries filter by `userId`; missing ownership returns 404 to avoid resource enumeration.
-- Admin routes use `requireAdmin`.
-- Webhook HMAC verification occurs before JSON parsing; webhook body limit is 2 MB.
-- Helmet headers, CORS allow-list, global + auth-specific rate limits.
-- Structured logs redact `authorization`, cookies, webhook signatures, passwords and identity numbers.
+- Admin routes use `requireAdmin`; `AdminWebhookService` also re-checks the actor's current `ADMIN` role and active status in PostgreSQL before every operation.
+- Production config fails fast: strong `JWT_SECRET`/`HASH_PEPPER`, explicit valid CORS origins (no `*`), explicit `TRUST_PROXY` (no wildcard trust), absolute `PUBLIC_API_URL`. `trustProxy` accepts a hop count or an explicit IP/CIDR list so spoofed `X-Forwarded-For` cannot bypass IP rate limiting.
+- HePaid HMAC verification occurs before JSON parsing; webhook body limit is 2 MB. Dojah callbacks verify `x-dojah-signature` as constant-time HMAC-SHA256 of the raw body with `DOJAH_WEBHOOK_SECRET`; duplicate raw deliveries are de-duplicated via `WebhookEvent` (eventId = SHA-256 of raw body). A callback never promotes a verification to VERIFIED; success claims become `REQUIRES_REVIEW`.
+- Helmet headers, explicit CORS allow-list, global + auth-specific rate limits (in-memory per instance).
+- Structured logs redact `authorization`, cookies, webhook signatures (`hepaid-signature`, `x-dojah-signature`), passwords and identity numbers. Email bodies, recipient addresses, tokens and SMTP credentials are never logged.
 
 ## Failure handling
 
 | Failure | Behaviour |
 |---|---|
 | Provider unavailable during KYC submit | `503 kyc_provider_error`, verification stays `PENDING`, user not verified |
-| Provider unavailable or timeout during HePaid webhook processing | Event stored `RETRYING` with backoff; HTTP 503 returned so HePaid retries; internal recovery worker also retries; no funds recognised until verification succeeds |
+| Provider unavailable or timeout during HePaid webhook processing | Event stored `RETRYING` with persisted exponential backoff and `errorCategory`; HTTP 503 returned so HePaid retries; internal recovery worker also retries; no funds recognised until verification succeeds |
+| Automatic retry limit reached | Event marked `FAILED` with `errorCategory = retry_exhausted` (dead-letter); no further automatic retries; administrator can inspect and explicitly retry |
 | Database failure during webhook processing | Event stays `RETRYING`; retried by provider redelivery or internal recovery; idempotent salary/ledger/transfer references prevent duplicates |
 | Invalid webhook signature/payload | Rejected before storing (401/400); nothing recognised |
-| Permanent webhook business failure (amount mismatch, malformed provider fee fields) | Event recorded `FAILED`; no funds recognised or distributed |
+| Permanent webhook business failure (amount mismatch, malformed provider fee fields) | Event recorded `FAILED` with error category; no automatic retry, no funds recognised or distributed |
+| Invalid/stale worker lock | Lock older than `WEBHOOK_STALE_LOCK_MS` is reclaimed atomically by the worker or provider delivery; event history remains in `WebhookAttempt` |
 | Provider definitive transfer rejection | Transfer `FAILED`, allocation `FAILED`, funds returned to retained, email sent |
 | Provider ambiguous/network error on transfer | Transfer stays `PENDING` with `failureReason` note, funds stay reserved, retry via reconcile |
-| Email delivery failure | Recorded in `EmailLog` as `FAILED`, never thrown |
+| Email delivery failure | Recorded in `EmailLog` as `FAILED`, never thrown, never rolls back financial transactions; logs contain only template and error class |
+| Dojah callback invalid signature/payload | Rejected (401/400) before any status change or event storage |
+| Dojah callback replay | De-duplicated via `WebhookEvent`; returns `duplicate: true` without changing KYC state or audit log |
 | Salary exceeds KYC tier or rule invalid | Execution refused before any money moves; salary event stays `VERIFIED` for later retry |

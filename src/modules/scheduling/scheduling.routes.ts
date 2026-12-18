@@ -99,8 +99,19 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
         response: { 200: envelope(z.any()) },
       },
     },
-    async () => {
-      return { success: true as const, data: serialize(await service.checkDueCycles()) };
+    async (request) => {
+      const actor = currentUser(request);
+      const result = await service.checkDueCycles();
+      await app.prisma.auditLog.create({
+        data: {
+          userId: actor.id,
+          action: 'admin.salary_cycles.run',
+          resourceType: 'SalaryCycle',
+          ip: request.ip,
+          metadata: { result: JSON.parse(JSON.stringify(serialize(result))) },
+        },
+      });
+      return { success: true as const, data: serialize(result) };
     },
   );
 
@@ -115,7 +126,8 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
         response: { 200: envelope(z.any()) },
       },
     },
-    async () => {
+    async (request) => {
+      const actor = currentUser(request);
       const ledger = new LedgerService(app.prisma);
       const totals = await ledger.totals();
       const wallets = await app.prisma.wallet.findMany();
@@ -126,6 +138,15 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
           mismatches.push({ walletId: w.id, storedBalance: w.balance, ledgerBalance });
         }
       }
+      await app.prisma.auditLog.create({
+        data: {
+          userId: actor.id,
+          action: 'admin.ledger.reconcile',
+          resourceType: 'Ledger',
+          ip: request.ip,
+          metadata: { walletsChecked: wallets.length, mismatches: mismatches.length },
+        },
+      });
       return {
         success: true as const,
         data: serialize({
@@ -152,9 +173,21 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request) => {
+      const actor = currentUser(request);
       const { id } = request.params as { id: string };
       const salary = new SalaryService(app.prisma, app.config, app.paymentProvider, app.emailService);
-      return { success: true as const, data: serialize(await salary.reconcileTransfer(id)) };
+      const result = await salary.reconcileTransfer(id);
+      await app.prisma.auditLog.create({
+        data: {
+          userId: actor.id,
+          action: 'admin.transfer.reconcile',
+          resourceType: 'Transfer',
+          resourceId: id,
+          ip: request.ip,
+          metadata: { resultingStatus: result.transfer?.status ?? null },
+        },
+      });
+      return { success: true as const, data: serialize(result) };
     },
   );
 }

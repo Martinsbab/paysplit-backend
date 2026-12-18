@@ -3,8 +3,8 @@ import type { AppConfig } from '../../config/env.js';
 import type { KycProvider } from '../../providers/kyc/types.js';
 import { KycProviderError } from '../../providers/kyc/types.js';
 import type { EmailService } from '../../services/email.service.js';
-import { hmacHex } from '../../lib/crypto.js';
-import { badRequest, conflict, notFound, serviceUnavailable } from '../../lib/errors.js';
+import { hmacHex, safeEqual, sha256 } from '../../lib/crypto.js';
+import { AppError, badRequest, conflict, notFound, serviceUnavailable } from '../../lib/errors.js';
 
 export type KycStatus = 'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'REQUIRES_REVIEW';
 
@@ -63,6 +63,17 @@ export class KycService {
         kycVerifiedAt: status === 'VERIFIED' ? (before.kycVerifiedAt ?? new Date()) : before.kycVerifiedAt,
       },
     });
+    if (before.kycStatus !== status) {
+      await this.prisma.auditLog.create({
+        data: {
+          userId,
+          action: 'kyc.status_change',
+          resourceType: 'User',
+          resourceId: userId,
+          metadata: { from: before.kycStatus, to: status },
+        },
+      });
+    }
     if (before.kycStatus !== status && ['VERIFIED', 'REJECTED', 'REQUIRES_REVIEW'].includes(status)) {
       await this.email.send({
         to: before.email,
@@ -211,39 +222,131 @@ export class KycService {
     };
   }
 
+  /**
+   * Dojah webhook callback.
+   *
+   * Dojah signs every delivery with `x-dojah-signature`: the lowercase hex
+   * HMAC-SHA256 of the exact raw request body, keyed with the webhook secret
+   * for the subscription (not the API secret key). Verified in constant time
+   * before parsing or storing anything. Replays of the same raw delivery are
+   * de-duplicated through WebhookEvent (provider+eventId where the eventId is
+   * SHA-256 of the authenticated raw body).
+   *
+   * A callback never promotes a verification to VERIFIED from its status
+   * field alone: a provider callback claiming success is recorded as
+   * REQUIRES_REVIEW until the direct verification flow confirms it.
+   */
   async handleCallback(
-    payload: { providerReference?: string; reference?: string; status?: string; verified?: boolean; type?: string },
+    rawBody: string,
     signature: string | undefined,
-  ): Promise<{ processed: boolean }> {
+  ): Promise<{ processed: boolean; duplicate?: boolean; status?: string }> {
     const secret = this.config.dojahWebhookSecret;
     if (!secret) {
       throw serviceUnavailable('kyc_webhook_not_configured', 'DOJAH_WEBHOOK_SECRET is not configured.');
     }
-    if (!signature || signature !== secret) {
-      throw new (await import('../../lib/errors.js')).AppError(401, 'invalid_signature', 'Invalid callback signature.');
+    if (!signature || !/^[0-9a-f]{64}$/i.test(signature)) {
+      throw new AppError(401, 'invalid_signature', 'Invalid callback signature.');
+    }
+    const expected = hmacHex(secret, rawBody);
+    if (!safeEqual(signature.toLowerCase(), expected)) {
+      throw new AppError(401, 'invalid_signature', 'Invalid callback signature.');
+    }
+
+    let payload: { providerReference?: unknown; reference?: unknown; status?: unknown; verified?: unknown; type?: unknown; eventId?: unknown };
+    try {
+      payload = JSON.parse(rawBody) as typeof payload;
+    } catch {
+      throw badRequest('invalid_payload', 'Callback body is not valid JSON.');
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw badRequest('invalid_payload', 'Callback body must be a JSON object.');
     }
     const ref = payload.providerReference ?? payload.reference;
-    if (!ref) throw badRequest('invalid_payload', 'providerReference is required.');
+    if (typeof ref !== 'string' || ref.trim().length === 0 || ref.length > 200) {
+      throw badRequest('invalid_payload', 'providerReference is required.');
+    }
+    if (payload.status !== undefined && typeof payload.status !== 'string') {
+      throw badRequest('invalid_payload', 'status must be a string.');
+    }
+    if (payload.verified !== undefined && typeof payload.verified !== 'boolean') {
+      throw badRequest('invalid_payload', 'verified must be a boolean.');
+    }
+    const rawStatus = typeof payload.status === 'string' ? payload.status.toUpperCase() : '';
+    const allowedStatuses = [
+      '',
+      'PENDING',
+      'VERIFIED',
+      'SUCCESS',
+      'SUCCESSFUL',
+      'APPROVED',
+      'REJECTED',
+      'FAILED',
+      'DECLINED',
+      'REQUIRES_REVIEW',
+      'PENDING_REVIEW',
+      'MANUAL_REVIEW',
+    ];
+    if (!allowedStatuses.includes(rawStatus)) {
+      throw badRequest('invalid_payload', 'Unsupported callback status.');
+    }
+
+    const eventId = sha256(rawBody);
+    const existingEvent = await this.prisma.webhookEvent.findUnique({
+      where: { provider_eventId: { provider: 'dojah', eventId } },
+    });
+    if (existingEvent) {
+      return { processed: false, duplicate: true, status: existingEvent.status };
+    }
+
     const verification = await this.prisma.kycVerification.findFirst({
       where: { providerReference: ref },
       orderBy: { createdAt: 'desc' },
     });
     if (!verification) throw notFound('Verification not found.');
-    let status: 'VERIFIED' | 'REJECTED' | 'REQUIRES_REVIEW' | 'PENDING' = 'PENDING';
-    const raw = (payload.status ?? '').toUpperCase();
-    if (payload.verified === true || ['VERIFIED', 'SUCCESS', 'SUCCESSFUL', 'APPROVED'].includes(raw)) {
-      status = 'VERIFIED';
-    } else if (['REJECTED', 'FAILED', 'DECLINED'].includes(raw)) {
+
+    // Never downgrade a VERIFIED record. A success claim from a callback is
+    // not sufficient to become VERIFIED: direct provider verification is
+    // required, so it is routed to manual review instead.
+    let status: 'REJECTED' | 'REQUIRES_REVIEW' | 'PENDING' = 'PENDING';
+    const claimsSuccess =
+      payload.verified === true || ['VERIFIED', 'SUCCESS', 'SUCCESSFUL', 'APPROVED'].includes(rawStatus);
+    if (claimsSuccess) {
+      status = 'REQUIRES_REVIEW';
+    } else if (['REJECTED', 'FAILED', 'DECLINED'].includes(rawStatus)) {
       status = 'REJECTED';
-    } else if (['REQUIRES_REVIEW', 'PENDING_REVIEW', 'MANUAL_REVIEW'].includes(raw)) {
+    } else if (['REQUIRES_REVIEW', 'PENDING_REVIEW', 'MANUAL_REVIEW'].includes(rawStatus)) {
       status = 'REQUIRES_REVIEW';
     }
-    await this.prisma.kycVerification.update({
-      where: { id: verification.id },
-      data: { status, reviewedAt: new Date() },
+
+    if (verification.status !== 'VERIFIED') {
+      await this.prisma.kycVerification.update({
+        where: { id: verification.id },
+        data: { status, reviewedAt: new Date() },
+      });
+    }
+    await this.prisma.webhookEvent.create({
+      data: {
+        provider: 'dojah',
+        eventId,
+        eventType: 'kyc.callback',
+        payload: { providerReference: ref, status: rawStatus || null, type: typeof payload.type === 'string' ? payload.type.slice(0, 100) : null },
+        status: 'PROCESSED',
+        processedAt: new Date(),
+        attempts: 1,
+        lastAttemptAt: new Date(),
+      },
     });
     await this.recomputeUserStatus(verification.userId);
-    return { processed: true };
+    await this.prisma.auditLog.create({
+      data: {
+        userId: verification.userId,
+        action: 'kyc.callback',
+        resourceType: 'KycVerification',
+        resourceId: verification.id,
+        metadata: { outcome: status, duplicate: false },
+      },
+    });
+    return { processed: true, status };
   }
 }
 

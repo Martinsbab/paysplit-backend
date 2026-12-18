@@ -28,6 +28,8 @@ import { splitRuleRoutes } from './modules/splits/splits.routes.js';
 import { salaryRoutes } from './modules/salary/salary.routes.js';
 import { transactionRoutes } from './modules/transactions/transactions.routes.js';
 import { webhookRoutes } from './modules/webhooks/webhooks.routes.js';
+import { adminWebhookRoutes } from './modules/webhooks/webhook-admin.routes.js';
+import { SessionCache } from './lib/session-cache.js';
 import { WebhookService } from './modules/webhooks/webhooks.service.js';
 import { schedulingRoutes } from './modules/scheduling/scheduling.routes.js';
 import type { PrismaClient } from '@prisma/client';
@@ -57,13 +59,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                 'req.headers.authorization',
                 'req.headers.cookie',
                 'req.headers["hepaid-signature"]',
+                'req.headers["x-dojah-signature"]',
                 'req.body.password',
                 'req.body.newPassword',
                 'req.body.nin',
                 'req.body.bvn',
               ],
             },
-    trustProxy: true,
+    trustProxy:
+      typeof config.trustProxy === 'number'
+        ? (_address: string, hop: number) => hop < (config.trustProxy as number)
+        : config.trustProxy,
     bodyLimit: 2 * 1024 * 1024,
   });
 
@@ -164,6 +170,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // Shared dependencies
   app.decorate('config', config);
   app.decorate('prisma', prisma);
+  app.decorate('sessionCache', new SessionCache(config.sessionCacheTtlMs));
   app.decorate(
     'paymentProvider',
     options.paymentProvider ??
@@ -269,6 +276,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       await salaryRoutes(api);
       await transactionRoutes(api);
       await webhookRoutes(api);
+      await adminWebhookRoutes(api);
       await schedulingRoutes(api);
     },
     { prefix: '/api/v1' },

@@ -4575,7 +4575,15 @@
           },
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "RECEIVED",
+                "VERIFIED",
+                "PROCESSING",
+                "COMPLETED",
+                "COMPLETED_WITH_FAILURES",
+                "FAILED"
+              ]
             },
             "in": "query",
             "name": "status",
@@ -4799,7 +4807,14 @@
           },
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "PROCESSING",
+                "SUCCEEDED",
+                "FAILED",
+                "REVERSED"
+              ]
             },
             "in": "query",
             "name": "status",
@@ -4946,7 +4961,19 @@
         "parameters": [
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "SALARY_RECEIVED",
+                "WALLET_ALLOCATION",
+                "BENEFICIARY_TRANSFER_INITIATED",
+                "BENEFICIARY_TRANSFER_COMPLETED",
+                "TRANSFER_FAILED_REVERSAL",
+                "TRANSFER_REVERSED",
+                "WALLET_FUNDING",
+                "WALLET_WITHDRAWAL",
+                "ADJUSTMENT",
+                "PROVIDER_FEE"
+              ]
             },
             "in": "query",
             "name": "type",
@@ -5295,7 +5322,7 @@
         "tags": [
           "Webhooks"
         ],
-        "description": "Optional callback for hosted Dojah flows. Requires the X-Dojah-Signature header to match DOJAH_WEBHOOK_SECRET.",
+        "description": "Dojah KYC callback. Requires x-dojah-signature: hex HMAC-SHA256 of the raw request body keyed with DOJAH_WEBHOOK_SECRET, checked in constant time. Duplicate deliveries are ignored and a callback can never promote a verification to VERIFIED without direct provider verification.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5307,6 +5334,346 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/webhooks": {
+      "get": {
+        "summary": "List webhook events with operational metadata (ADMIN only)",
+        "tags": [
+          "Admin"
+        ],
+        "description": "Safe operational monitoring for stored webhook events. Returns metadata only; raw payloads and provider secrets are never exposed. Supports status, event type, date range, attempt count, due-for-retry, failed and investigation filters.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "RECEIVED",
+                "RETRYING",
+                "PROCESSED",
+                "IGNORED",
+                "FAILED"
+              ]
+            },
+            "in": "query",
+            "name": "status",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "in": "query",
+            "name": "eventType",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in": "query",
+            "name": "minAttempts",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in": "query",
+            "name": "maxAttempts",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "dueForRetry",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "failed",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "requiresInvestigation",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/webhooks/summary": {
+      "get": {
+        "summary": "Bulk operational webhook visibility (ADMIN only)",
+        "tags": [
+          "Admin"
+        ],
+        "description": "Counts and safe metadata for events awaiting retry, stuck in processing, permanently failed, retry-exhausted or requiring manual investigation. There is no unrestricted bulk retry endpoint.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/webhooks/{id}": {
+      "get": {
+        "summary": "Get safe webhook diagnostic detail (ADMIN only)",
+        "tags": [
+          "Admin"
+        ],
+        "description": "Returns event metadata, safe redacted payload summary, processing history, attempt counts, error category, retry schedule and related salary event/transfer references. Sensitive personal data and provider secrets are redacted.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/webhooks/{id}/retry": {
+      "post": {
+        "summary": "Manually retry a FAILED or RETRYING webhook event (ADMIN only)",
+        "tags": [
+          "Admin"
+        ],
+        "description": "Explicit, audited administrator retry. The event must be FAILED or RETRYING and not currently locked. Retrying reuses the idempotent processing pipeline (including provider payment verification); it never bypasses financial controls and never duplicates salary events, ledger entries or payouts. A reason is required and the administrator is recorded.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         }
       }

@@ -163,6 +163,7 @@ model User {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
+  sessions          Session[]
   refreshTokens     RefreshToken[]
   emailTokens       EmailVerificationToken[]
   passwordTokens    PasswordResetToken[]
@@ -180,6 +181,18 @@ model User {
   salaryCycles      SalaryCycle[]
   auditLogs         AuditLog[]
   emailLogs         EmailLog[]
+}
+
+model Session {
+  id        String    @id @default(uuid())
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model RefreshToken {
@@ -537,23 +550,48 @@ model WalletTransaction {
 }
 
 model WebhookEvent {
-  id            String        @id @default(uuid())
-  provider      String
-  eventId       String
-  eventType     String
-  payload       Json
-  status        WebhookStatus @default(RECEIVED)
-  error         String?
-  attempts      Int           @default(0)
-  lastAttemptAt DateTime?
-  nextAttemptAt DateTime?
-  lockedAt      DateTime?
-  processedAt   DateTime?
-  createdAt     DateTime      @default(now())
+  id                   String        @id @default(uuid())
+  provider             String
+  eventId              String
+  eventType            String
+  payload              Json
+  status               WebhookStatus @default(RECEIVED)
+  error                String?
+  errorCategory        String?
+  attempts             Int           @default(0)
+  lastAttemptAt        DateTime?
+  nextAttemptAt        DateTime?
+  lockedAt             DateTime?
+  processedAt          DateTime?
+  manualRetryCount     Int           @default(0)
+  lastManualRetryBy    String?
+  lastManualRetryReason String?
+  lastManualRetryAt    DateTime?
+  createdAt            DateTime      @default(now())
+
+  attemptsHistory WebhookAttempt[]
 
   @@unique([provider, eventId])
   @@index([provider, eventType])
   @@index([status, nextAttemptAt])
+}
+
+model WebhookAttempt {
+  id             String   @id @default(uuid())
+  webhookEventId String
+  attemptNumber  Int
+  trigger        String
+  status         String   @default("STARTED")
+  errorCategory  String?
+  error          String?
+  actorUserId    String?
+  reason         String?
+  startedAt      DateTime @default(now())
+  finishedAt     DateTime?
+
+  webhookEvent WebhookEvent @relation(fields: [webhookEventId], references: [id], onDelete: Cascade)
+
+  @@index([webhookEventId, startedAt])
 }
 
 model SalarySchedule {

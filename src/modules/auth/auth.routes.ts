@@ -29,7 +29,7 @@ const userSchema = z.object({
 });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  const service = new AuthService(app.prisma, app.config, app.emailService);
+  const service = new AuthService(app.prisma, app.config, app.emailService, app.sessionCache);
   const authLimit = { rateLimit: { max: 20, timeWindow: '1 minute' } };
 
   app.post(

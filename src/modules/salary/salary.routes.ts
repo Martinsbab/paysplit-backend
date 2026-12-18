@@ -8,6 +8,16 @@ import { SalaryService } from './salary.service.js';
 const envelope = <T extends z.ZodTypeAny>(data: T) =>
   z.object({ success: z.literal(true), data });
 
+const salaryStatusSchema = z.enum([
+  'RECEIVED',
+  'VERIFIED',
+  'PROCESSING',
+  'COMPLETED',
+  'COMPLETED_WITH_FAILURES',
+  'FAILED',
+]);
+const transferStatusSchema = z.enum(['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'REVERSED']);
+
 export async function salaryRoutes(app: FastifyInstance): Promise<void> {
   const service = new SalaryService(app.prisma, app.config, app.paymentProvider, app.emailService);
 
@@ -78,7 +88,7 @@ export async function salaryRoutes(app: FastifyInstance): Promise<void> {
         querystring: z.object({
           page: z.coerce.number().int().min(1).optional(),
           limit: z.coerce.number().int().min(1).max(100).optional(),
-          status: z.string().optional(),
+          status: salaryStatusSchema.optional(),
         }),
         response: { 200: envelope(z.any()) },
       },
@@ -219,7 +229,7 @@ export async function salaryRoutes(app: FastifyInstance): Promise<void> {
         querystring: z.object({
           page: z.coerce.number().int().min(1).optional(),
           limit: z.coerce.number().int().min(1).max(100).optional(),
-          status: z.string().optional(),
+          status: transferStatusSchema.optional(),
         }),
         response: { 200: envelope(z.any()) },
       },
