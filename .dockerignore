@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.env
+.env.*
+.pgdata
+.pgdata-test
+coverage
+docs/openapi.json
+*.log

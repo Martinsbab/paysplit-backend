@@ -1,0 +1,64 @@
+# Render Blueprint for PaySplit backend + PostgreSQL
+# Docs: https://render.com/docs/blueprint-spec
+# Deploy: connect the GitHub repo in Render, then "New > Blueprint" and select render.yaml.
+services:
+  - type: web
+    name: paysplit-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: paysplit-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: HASH_PEPPER
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: '*'
+      - key: PAYMENT_PROVIDER
+        value: hepaid
+      - key: HEPAID_BASE_URL
+        value: https://hepaid-be-dev-14573850302.europe-west1.run.app
+      - key: HEPAID_SECRET_KEY
+        sync: false
+      - key: HEPAID_WEBHOOK_SECRET
+        sync: false
+      - key: KYC_PROVIDER
+        value: dojah
+      - key: DOJAH_APP_ID
+        sync: false
+      - key: DOJAH_SECRET_KEY
+        sync: false
+      - key: DOJAH_WEBHOOK_SECRET
+        sync: false
+      - key: EMAIL_DRIVER
+        value: smtp
+      - key: EMAIL_FROM
+        sync: false
+      - key: ZEPTOMAIL_SMTP_HOST
+        value: smtp.zeptomail.com
+      - key: ZEPTOMAIL_SMTP_PORT
+        value: 587
+      - key: ZEPTOMAIL_SMTP_USER
+        sync: false
+      - key: ZEPTOMAIL_SMTP_PASS
+        sync: false
+      - key: KYC_UNVERIFIED_MAX_SALARY_KOBO
+        value: 5000000
+
+databases:
+  - name: paysplit-db
+    plan: free
+    databaseName: paysplit
+    user: paysplit

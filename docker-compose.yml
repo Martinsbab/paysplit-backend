@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: paysplit
+      POSTGRES_PASSWORD: paysplit
+      POSTGRES_DB: paysplit
+    ports:
+      - '5432:5432'
+    volumes:
+      - paysplit_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U paysplit -d paysplit']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      DATABASE_URL: postgresql://paysplit:paysplit@db:5432/paysplit?schema=public
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:3000}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      HASH_PEPPER: ${HASH_PEPPER:?set HASH_PEPPER}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      PAYMENT_PROVIDER: hepaid
+      HEPAID_BASE_URL: ${HEPAID_BASE_URL:-https://hepaid-be-dev-14573850302.europe-west1.run.app}
+      HEPAID_SECRET_KEY: ${HEPAID_SECRET_KEY:-}
+      HEPAID_WEBHOOK_SECRET: ${HEPAID_WEBHOOK_SECRET:-}
+      KYC_PROVIDER: dojah
+      DOJAH_APP_ID: ${DOJAH_APP_ID:-}
+      DOJAH_SECRET_KEY: ${DOJAH_SECRET_KEY:-}
+      DOJAH_WEBHOOK_SECRET: ${DOJAH_WEBHOOK_SECRET:-}
+      EMAIL_DRIVER: ${EMAIL_DRIVER:-console}
+      EMAIL_FROM: ${EMAIL_FROM:-PaySplit <no-reply@paysplit.local>}
+      ZEPTOMAIL_SMTP_HOST: ${ZEPTOMAIL_SMTP_HOST:-smtp.zeptomail.com}
+      ZEPTOMAIL_SMTP_PORT: ${ZEPTOMAIL_SMTP_PORT:-587}
+      ZEPTOMAIL_SMTP_USER: ${ZEPTOMAIL_SMTP_USER:-}
+      ZEPTOMAIL_SMTP_PASS: ${ZEPTOMAIL_SMTP_PASS:-}
+    ports:
+      - '3000:3000'
+
+volumes:
+  paysplit_pgdata:
