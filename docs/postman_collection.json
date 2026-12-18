@@ -1801,6 +1801,31 @@
           }
         },
         {
+          "name": "Scheduled tick: salary-cycle checks and webhook recovery (cron only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/cron/tick",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "cron",
+                "tick"
+              ]
+            },
+            "description": "Requires `Authorization: Bearer <CRON_SECRET>`. Safe to run repeatedly: one cycle per schedule per month."
+          }
+        },
+        {
           "name": "Verify double-entry balance and wallet reconciliation",
           "request": {
             "method": "GET",

@@ -5529,6 +5529,40 @@
         }
       }
     },
+    "/api/v1/cron/tick": {
+      "get": {
+        "summary": "Scheduled tick: salary-cycle checks and webhook recovery (cron only)",
+        "tags": [
+          "Admin"
+        ],
+        "description": "Requires `Authorization: Bearer <CRON_SECRET>`. Safe to run repeatedly: one cycle per schedule per month.",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/ledger/reconcile": {
       "get": {
         "summary": "Verify double-entry balance and wallet reconciliation",

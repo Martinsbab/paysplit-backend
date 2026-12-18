@@ -36,6 +36,7 @@ const envSchema = z.object({
   KYC_UNVERIFIED_MAX_SALARY_KOBO: z.coerce.number().int().positive().default(5_000_000),
   RATE_LIMIT_ENABLED: z.string().optional(),
   SCHEDULER_ENABLED: z.string().optional(),
+  CRON_SECRET: z.string().default(''),
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(3_600_000),
 });
 
@@ -70,6 +71,7 @@ export interface AppConfig {
   rateLimitEnabled: boolean;
   schedulerEnabled: boolean;
   schedulerIntervalMs: number;
+  cronSecret: string;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -105,6 +107,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     rateLimitEnabled: bool(raw.RATE_LIMIT_ENABLED, raw.NODE_ENV !== 'test'),
     schedulerEnabled: bool(raw.SCHEDULER_ENABLED, raw.NODE_ENV !== 'test'),
     schedulerIntervalMs: raw.SCHEDULER_INTERVAL_MS,
+    cronSecret: raw.CRON_SECRET,
   };
   return { ...base, ...overrides };
 }

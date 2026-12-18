@@ -108,3 +108,15 @@ curl -X POST https://<host>/api/v1/auth/register \
 ```
 
 Never point HePaid or Dojah to production keys for this assessment; use sandbox/test only.
+
+## Vercel + Neon (serverless)
+
+The repo deploys to Vercel as-is (`vercel.json`, `api/index.mjs`):
+
+1. Sign in to vercel.com with the GitHub account that owns the repo and **Add New → Project → Import** this repository. Leave the build settings as they are; `vercel.json` sets them.
+2. In the project's **Storage** tab, add **Neon** (free). It sets `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (used for migrations at build time).
+3. In **Settings → Environment Variables** add: `NODE_ENV=production`, `JWT_SECRET` (48+ random chars), `HASH_PEPPER`, `CRON_SECRET` (random), `PUBLIC_API_URL` (the Vercel URL), and the provider keys (`HEPAID_SECRET_KEY`, `HEPAID_WEBHOOK_SECRET`, `DOJAH_*`, `EMAIL_DRIVER=smtp`, `ZEPTOMAIL_SMTP_USER/PASS`, `EMAIL_FROM`).
+4. Deploy (or redeploy after adding variables). Migrations run during the build.
+5. Point the HePaid webhook endpoint at `https://<your-app>.vercel.app/api/v1/webhooks/hepaid`.
+
+Background timers do not run on serverless, so Vercel Cron calls `GET /api/v1/cron/tick` (daily on the Hobby plan), which runs the pay-cycle check and durable webhook recovery. It is authenticated with `CRON_SECRET`.

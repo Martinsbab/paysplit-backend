@@ -104,6 +104,35 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  // Serverless cron entry point (Vercel Cron sends `Authorization: Bearer $CRON_SECRET`).
+  // Runs the same pay-cycle check and durable webhook recovery that the
+  // long-running server does on timers. Disabled unless CRON_SECRET is set.
+  app.get(
+    '/cron/tick',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Scheduled tick: salary-cycle checks and webhook recovery (cron only)',
+        description: 'Requires `Authorization: Bearer <CRON_SECRET>`. Safe to run repeatedly: one cycle per schedule per month.',
+        response: { 200: envelope(z.any()) },
+      },
+    },
+    async (request) => {
+      const secret = app.config.cronSecret;
+      const header = request.headers.authorization ?? '';
+      const { timingSafeEqual } = await import('node:crypto');
+      const expected = Buffer.from(`Bearer ${secret}`);
+      const given = Buffer.from(header);
+      if (!secret || expected.length !== given.length || !timingSafeEqual(expected, given)) {
+        const { AppError } = await import('../../lib/errors.js');
+        throw new AppError(401, 'unauthorized', 'Invalid cron credentials.');
+      }
+      const cycles = await service.checkDueCycles(new Date());
+      const webhooks = await app.webhookService.processDueEvents();
+      return { success: true as const, data: serialize({ cyclesChecked: cycles.checked, webhooks }) };
+    },
+  );
+
   app.get(
     '/admin/ledger/reconcile',
     {
