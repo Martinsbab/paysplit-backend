@@ -648,6 +648,71 @@
               ]
             }
           }
+        },
+        {
+          "name": "Check HePaid for new salary payments and split them",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/collection-accounts/:id/sync",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "collection-accounts",
+                ":id",
+                "sync"
+              ]
+            },
+            "description": "Reads the collection wallet statement at HePaid, confirms each new credit with the provider, registers it as a salary event and runs the split automatically. Safe to call any number of times: a payment is registered and split once, whether it arrived by webhook, sync or manual verify. The same check runs on the scheduled job."
+          }
+        },
+        {
+          "name": "Sandbox only: simulate a salary pay-in to the collection account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/collection-accounts/:id/simulate-payin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "collection-accounts",
+                ":id",
+                "simulate-payin"
+              ]
+            },
+            "description": "Available only with a HePaid **test** key and `SANDBOX_SIMULATION_ENABLED=true`. Credits the collection wallet at HePaid from the sandbox organisation balance (a real HePaid wallet credit, no real money), then runs the same sync that detects salaries, so the split executes automatically. Amount is in kobo, ₦100 to ₦10,000,000.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amountKobo\": 1000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -679,6 +744,7 @@
                 "wallets"
               ]
             },
+            "description": "With `identity`, PaySplit also reserves a HePaid wallet for it, and split savings are moved into that wallet through the payment sandbox. Without it, savings are held in the collection account and tracked in the ledger.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"<string>\"\n}",
@@ -710,6 +776,45 @@
                 "v1",
                 "wallets"
               ]
+            }
+          }
+        },
+        {
+          "name": "Back an existing wallet with a HePaid wallet",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/wallets/:id/provider-wallet",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "wallets",
+                ":id",
+                "provider-wallet"
+              ]
+            },
+            "description": "Reserves a HePaid wallet for this savings wallet so future split savings move into it through the payment sandbox.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identity\": {\n    \"type\": \"BVN\",\n    \"number\": \"<string>\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         },
@@ -1801,7 +1906,7 @@
           }
         },
         {
-          "name": "Scheduled tick: salary-cycle checks and webhook recovery (cron only)",
+          "name": "Scheduled tick: pay-in sync, savings retries, salary-cycle checks and webhook recovery (cron only)",
           "request": {
             "method": "GET",
             "header": [

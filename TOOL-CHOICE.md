@@ -18,7 +18,10 @@ This document explains the technology decisions for the PaySplit backend, what a
 | Email | ZeptoMail SMTP via nodemailer | Required provider. SMTP keeps the integration simple and provider-portable; a console driver is used for local runs and tests. |
 | Testing | Vitest + embedded PostgreSQL | Vitest runs TypeScript directly and is fast. Embedded PostgreSQL gives real Postgres semantics (transactions, unique constraints, BigInt) without Docker in the sandbox. |
 | API docs | `@fastify/swagger` + Swagger UI + exported `docs/openapi.json` | Live interactive docs at `/docs`, machine-readable spec in the repo, Postman collection generated from it. |
-| Deployment config | Dockerfile + Render Blueprint + docker-compose | Render's Blueprint can provision a managed PostgreSQL and a Docker web service from one file. Dockerfile is portable to Railway/Fly/any container host. |
+| Hosting | Vercel (free Hobby plan) serverless function + Vercel Cron | Free, deploys straight from the GitHub repo, keeps secrets as sensitive environment variables, and gives a public HTTPS URL. `api/index.mjs` reuses the compiled Fastify app; a daily Vercel Cron calls `/api/v1/cron/tick` because serverless functions have no background timers. |
+| Production database | Neon serverless PostgreSQL (free, via Vercel Storage) | Real PostgreSQL with branching and scale-to-zero on the free tier; the Vercel integration injects `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (used for `prisma migrate deploy` during each build). |
+| Pay-in detection | HePaid webhooks **and** statement sync | Webhooks are fastest, but need a console-issued signing secret. The sync reads the wallet statement and confirms each credit with HePaid, so salaries are still picked up if a webhook is lost or not configured. Unique provider references make both paths safe together. |
+| Deployment config (alternative) | Dockerfile + Render Blueprint + docker-compose | Kept for container hosting: Render's Blueprint provisions PostgreSQL and a Docker web service from one file; the Dockerfile runs on Railway/Fly/any container host. |
 
 ## Key design decisions
 

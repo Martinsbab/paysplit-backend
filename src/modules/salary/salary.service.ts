@@ -318,6 +318,7 @@ export class SalaryService {
     const executionId = newId();
     const createdTransferIds: string[] = [];
     const savingsMoveIds: string[] = [];
+    let completedImmediately = false;
 
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -547,6 +548,7 @@ export class SalaryService {
 
         const now = new Date();
         const finalNow = createdTransferIds.length === 0;
+        completedImmediately = finalNow;
         await tx.splitExecution.update({
           where: { id: executionId },
           data: {
@@ -580,6 +582,9 @@ export class SalaryService {
     for (const allocationId of savingsMoveIds) {
       await this.pushSavingsMove(allocationId);
     }
+    // A split with no beneficiary transfers is final now; transfer-driven splits
+    // notify when their last transfer settles.
+    if (completedImmediately) await this.sendSplitCompletedEmail(executionId);
 
     const finalResult = await this.executionResult(executionId, false);
     return finalResult;

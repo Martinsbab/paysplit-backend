@@ -9,6 +9,42 @@ There are two ways to run the demo:
 
 ---
 
+## Live demo on the deployed API (HePaid sandbox, no local setup)
+
+Base URL: `https://paysplit-backend-weld.vercel.app`. Swagger UI at `/docs` can run every step; the curl version:
+
+```bash
+BASE=https://paysplit-backend-weld.vercel.app/api/v1
+# 1. Register and keep the access token
+TOKEN=$(curl -s -X POST $BASE/auth/register -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"DemoPass123","firstName":"Ada","lastName":"Okafor"}' | jq -r .data.tokens.accessToken)
+A="Authorization: Bearer $TOKEN"
+# 2. KYC (Dojah sandbox): NIN or BVN, then liveness -> VERIFIED unlocks beneficiary transfers
+# 3. Dedicated collection account (HePaid wallet with Wema/Sterling account numbers)
+CA=$(curl -s -X POST $BASE/collection-accounts -H "$A" -H 'content-type: application/json' \
+  -d '{"identity":{"type":"BVN","number":"22222222222"}}' | jq -r .data.id)
+# 4. Savings wallet backed by its own HePaid wallet
+W=$(curl -s -X POST $BASE/wallets -H "$A" -H 'content-type: application/json' \
+  -d '{"name":"Savings","identity":{"type":"BVN","number":"22222222222"}}' | jq -r .data.id)
+# 5. Split rule (here 40% + 5,000 NGN to savings; add beneficiaries once KYC is VERIFIED)
+curl -s -X POST $BASE/split-rules -H "$A" -H 'content-type: application/json' -d "{\"name\":\"Payday\",\"items\":[
+  {\"type\":\"PERCENTAGE\",\"value\":4000,\"targetType\":\"WALLET\",\"walletId\":\"$W\",\"priority\":1},
+  {\"type\":\"FIXED\",\"value\":500000,\"targetType\":\"WALLET\",\"walletId\":\"$W\",\"priority\":2}]}"
+# 6. Salary arrives: a sandbox pay-in to the collection account triggers the split automatically
+curl -s -X POST $BASE/collection-accounts/$CA/simulate-payin -H "$A" -H 'content-type: application/json' -d '{"amountKobo":3000000}'
+# 7. Run it again: nothing is registered or split twice
+curl -s -X POST $BASE/collection-accounts/$CA/sync -H "$A"
+# 8. Results: balances, history, receipt, statement, notifications
+curl -s $BASE/balances -H "$A"; curl -s $BASE/split-executions -H "$A"
+curl -s $BASE/statements -H "$A"; curl -s $BASE/notifications -H "$A"
+```
+
+Verified on the live deployment on 18 Dec 2026: a ₦30,000 sandbox pay-in was split into ₦12,000 + ₦5,000 savings and ₦13,000 retained; HePaid's own statements showed the two savings credits leaving the collection wallet and arriving in the savings wallet, matching PaySplit's ledger, and a second sync registered nothing.
+
+A real bank transfer also works: pay the collection account's **Wema** number (bank code `035`) from Monnify's [bank simulator](https://websim.sdk.monnify.com/?#/bankingapp), then call `/sync` (or wait for the scheduled tick or webhook).
+
+---
+
 ## A. One-command offline demo
 
 Prerequisites: local PostgreSQL running (see README quick start). Then:

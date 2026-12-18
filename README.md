@@ -137,6 +137,8 @@ All configuration is via environment variables. See [.env.example](.env.example)
 | `ZEPTOMAIL_SMTP_*`, `EMAIL_FROM` | ZeptoMail SMTP credentials and sender |
 | `KYC_UNVERIFIED_MAX_SALARY_KOBO` | Per-event split limit for users without VERIFIED KYC (default 5,000,000 kobo = ₦50,000) |
 | `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_MS` | Automatic pay-cycle checker (on outside tests; default every hour) |
+| `CRON_SECRET` | Bearer secret for `GET /cron/tick` (pay-in sync, savings retries, pay-cycle check, webhook recovery) |
+| `SANDBOX_SIMULATION_ENABLED` | `true` enables `POST /collection-accounts/:id/simulate-payin` (only ever with an `hp_test_` key) |
 
 `.env` and `.env.*` are gitignored; only `.env.example` is committed.
 
@@ -152,8 +154,8 @@ Response envelope: `{ "success": true, "data": ... }` or `{ "success": false, "e
 |---|---|
 | Auth | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, `/auth/verify-email` (POST + GET), `/auth/resend-verification`, `/auth/forgot-password`, `/auth/reset-password`; `GET /auth/me` |
 | KYC | `POST /kyc/nin`, `POST /kyc/bvn`, `POST /kyc/liveness`, `GET /kyc/status` |
-| Collection accounts | `POST /collection-accounts`, `GET /collection-accounts`, `GET /collection-accounts/:id` |
-| Wallets | `POST /wallets`, `GET /wallets`, `GET/PATCH/DELETE /wallets/:id`, `GET /wallets/:id/balance`, `GET /wallets/:id/transactions` |
+| Collection accounts | `POST /collection-accounts`, `GET /collection-accounts`, `GET /collection-accounts/:id`, `POST /collection-accounts/:id/sync`, `POST /collection-accounts/:id/simulate-payin` (sandbox only) |
+| Wallets | `POST /wallets`, `GET /wallets`, `GET/PATCH/DELETE /wallets/:id`, `POST /wallets/:id/provider-wallet`, `GET /wallets/:id/balance`, `GET /wallets/:id/transactions` |
 | Beneficiaries | `POST /beneficiaries`, `GET /beneficiaries`, `GET/PATCH/DELETE /beneficiaries/:id`, `POST /beneficiaries/:id/validate` |
 | Split rules | `POST /split-rules`, `GET /split-rules`, `GET/PUT/DELETE /split-rules/:id`, `POST /split-rules/:id/preview` |
 | Salary events | `POST /salary-events/verify`, `POST /salary-events/:id/execute`, `GET /salary-events`, `GET /salary-events/:id`, `GET /split-executions`, `GET /split-executions/:id` |
@@ -222,6 +224,9 @@ Implemented in `src/providers/payment/hepaid.adapter.ts` using the documented te
 | Banks list (adapter) | `GET /v1/banks` |
 | Transfer initiation | `POST /v1/transfers` with `Idempotency-Key`, `sourceWallet` = the user's collection wallet reference |
 | Transfer status | `GET /v1/transfers/{reference}` |
+| Pay-in detection without webhooks | `GET /v1/wallets/{reference}/transactions` (statement), then `POST /v1/transactions/{reference}/verify` for top-ups or `GET /v1/wallet-credits/{reference}` for wallet credits |
+| Savings moved at the provider | `POST /v1/wallets/{savingsWallet}/credits` with `sourceWalletReference` = the collection wallet (no fee, settles at once) |
+| Sandbox pay-in | `POST /v1/wallets/{collectionWallet}/credits` from the test organisation balance |
 | Webhooks | `wallet.credited`, `virtual_account.credited`, `transfer.succeeded`, `transfer.failed`, `transfer.reversed`, `ping` |
 
 Webhook signature: `HePaid-Signature: t=<unix>,v1=<hex>` is checked as HMAC-SHA256 of `"{t}.{raw body}"` with `HEPAID_WEBHOOK_SECRET` (full `whsec_…` value), in constant time, with a 300-second tolerance. The raw request bytes are preserved by a custom JSON content-type parser.
@@ -230,7 +235,13 @@ Webhook signature: `HePaid-Signature: t=<unix>,v1=<hex>` is checked as HMAC-SHA2
 
 **Retry and recovery:** HePaid retries any non-2xx answer up to 8 times over about 10 minutes. A transient verification/provider/database error stores the event in `RETRYING` with exponential backoff and returns HTTP 503. A periodic internal recovery job (every 30 seconds in `src/server.ts`) also processes due `RECEIVED`/`RETRYING` events, so events recover even if provider retries stop or the process restarts. Permanent errors (invalid signature/payload, definitive provider rejection, amount mismatch) do not retry. All processing is idempotent through unique salary, execution, transfer and journal references.
 
-> **Important:** no HePaid test API key was available in the build environment, so the adapter was written against the official documentation and tested with an in-memory provider double (including real signature verification). Live sandbox calls were **not** executed. See [Known limitations](#known-limitations-and-blockers).
+**How a salary arrives (three paths, one result).** A pay-in to the collection wallet is picked up by (1) the signed `wallet.credited` webhook, (2) the statement sync, which reads the wallet's HePaid statement and runs on the scheduled tick and on `POST /collection-accounts/:id/sync`, or (3) `POST /salary-events/verify` with the provider reference. Every path confirms the payment with HePaid before any money is recognised, and the provider reference is unique per salary event, so a payment is registered and split exactly once whichever path sees it first.
+
+**Sandbox pay-in.** Bank transfers into the sandbox funding accounts come from Monnify's bank simulator. To make the demo self-contained, `POST /collection-accounts/:id/simulate-payin` credits the collection wallet from the HePaid **test** organisation balance (a real HePaid wallet credit, no real money), writes an audit log and runs the same sync, so the split executes automatically. It only exists with an `hp_test_` key and `SANDBOX_SIMULATION_ENABLED=true`, and only on the caller's own account.
+
+**Savings through the payment sandbox.** A savings wallet created with an `identity` (or later via `POST /wallets/:id/provider-wallet`) is backed by its own HePaid wallet. When a split allocates to it, the ledger records the savings and PaySplit moves the same amount from the collection wallet into that HePaid wallet with an idempotent wallet credit (`pssv_<allocationId>` is both the reference and the `Idempotency-Key`). An ambiguous outcome stays `PENDING` and the scheduled tick retries it; a duplicate reference is confirmed by looking the credit up, so savings are never moved twice. Savings wallets without a HePaid wallet are held in the collection wallet and tracked in the ledger.
+
+> The adapter has been exercised against the live HePaid test environment with the issued test key (product check, balances, banks, wallet creation, wallet statements, wallet credits). Automated tests use an in-memory HePaid double that reuses the real signature verification.
 
 ## KYC integration — Dojah
 
@@ -249,7 +260,7 @@ Auth headers are `Authorization: <secret key>` (raw, no Bearer) and `AppId`. A u
 
 ## Email — ZeptoMail SMTP
 
-`src/services/email.service.ts` uses nodemailer with `ZEPTOMAIL_SMTP_HOST/PORT/USER/PASS`. Templates recorded in `EmailLog`: `welcome_verify_email`, `password_reset`, `kyc_result`, `salary_received`, `split_completed`, `transfer_failed`. With `EMAIL_DRIVER=console` emails are logged (never containing secrets or raw identity numbers) and recorded as `SKIPPED`; with `smtp` delivery errors are recorded as `FAILED` and never propagate to financial code. No ZeptoMail credentials were available, so real SMTP delivery was **not** tested.
+`src/services/email.service.ts` uses nodemailer with `ZEPTOMAIL_SMTP_HOST/PORT/USER/PASS`. Templates recorded in `EmailLog`: `welcome_verify_email`, `password_reset`, `kyc_result`, `salary_received`, `split_completed`, `transfer_failed`. With `EMAIL_DRIVER=console` emails are logged (never containing secrets or raw identity numbers) and recorded as `SKIPPED`; with `smtp` delivery errors are recorded as `FAILED` and never propagate to financial code. The live deployment uses `EMAIL_DRIVER=smtp` with the issued ZeptoMail credentials (`smtp.zeptomail.com:587`, sender `@talentnation.ai`), stored as sensitive Vercel variables.
 
 ---
 
@@ -347,9 +358,8 @@ A 3–5 minute demo script with curl commands is in [docs/DEMO.md](docs/DEMO.md)
 
 | Item | Status | Notes |
 |---|---|---|
-| HePaid live sandbox calls | Blocked by missing credential | Adapter implemented from official docs (including `POST /v1/transactions/{reference}/verify` and fee rules); needs `HEPAID_SECRET_KEY` and `HEPAID_WEBHOOK_SECRET` from the HePaid test console. |
+| HePaid webhook secret | Needs console access | `HEPAID_WEBHOOK_SECRET` comes from the HePaid console (Products → Webhooks). Without it, pay-ins are still detected by the statement sync on the scheduled tick or `POST /collection-accounts/:id/sync`. |
 | Dojah live sandbox calls | Blocked by missing credential | Adapter implemented from official docs; needs `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` (sandbox base URL can be set via `DOJAH_BASE_URL=https://sandbox.dojah.io`). |
-| ZeptoMail delivery | Blocked by missing credential | SMTP transport implemented; needs `ZEPTOMAIL_SMTP_USER` / `ZEPTOMAIL_SMTP_PASS`. |
 | Liveness selfie data | Not stored | Only the verification result is stored. Liveness is a single check; face-match against the ID photo is not combined by the engine. |
 | Transfer creation source | HePaid wallet balance | Transfers use `sourceWallet` = the user's collection wallet reference. In HePaid test mode transfers require the product/organization balance at the gateway to be funded; insufficient provider balance is treated as a definitive transfer failure and reversed to retained. |
 | Provider callback for Dojah | Optional | Direct NIN/BVN/liveness calls update verification synchronously; the callback endpoint is available for hosted-flow references. |

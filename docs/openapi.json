@@ -1914,12 +1914,139 @@
         }
       }
     },
+    "/api/v1/collection-accounts/{id}/sync": {
+      "post": {
+        "summary": "Check HePaid for new salary payments and split them",
+        "tags": [
+          "Collection Accounts"
+        ],
+        "description": "Reads the collection wallet statement at HePaid, confirms each new credit with the provider, registers it as a salary event and runs the split automatically. Safe to call any number of times: a payment is registered and split once, whether it arrived by webhook, sync or manual verify. The same check runs on the scheduled job.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/collection-accounts/{id}/simulate-payin": {
+      "post": {
+        "summary": "Sandbox only: simulate a salary pay-in to the collection account",
+        "tags": [
+          "Collection Accounts"
+        ],
+        "description": "Available only with a HePaid **test** key and `SANDBOX_SIMULATION_ENABLED=true`. Credits the collection wallet at HePaid from the sandbox organisation balance (a real HePaid wallet credit, no real money), then runs the same sync that detects salaries, so the split executes automatically. Amount is in kobo, ₦100 to ₦10,000,000.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "amountKobo": {
+                    "type": "integer",
+                    "minimum": 10000,
+                    "maximum": 1000000000
+                  },
+                  "narration": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "amountKobo"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {}
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wallets": {
       "post": {
         "summary": "Create a savings or general wallet",
         "tags": [
           "Wallets"
         ],
+        "description": "With `identity`, PaySplit also reserves a HePaid wallet for it, and split savings are moved into that wallet through the payment sandbox. Without it, savings are held in the collection account and tracked in the ledger.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1938,6 +2065,28 @@
                       "SAVINGS",
                       "GENERAL"
                     ]
+                  },
+                  "identity": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "BVN",
+                          "NIN"
+                        ]
+                      },
+                      "number": {
+                        "type": "string",
+                        "pattern": "^\\d{11}$"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "number"
+                    ],
+                    "additionalProperties": false,
+                    "description": "BVN or NIN of the wallet owner. Passed to HePaid to reserve the savings wallet; never stored."
                   }
                 },
                 "required": [
@@ -1998,6 +2147,11 @@
                             }
                           ]
                         },
+                        "providerReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "providerAccounts": {},
                         "createdAt": {
                           "anyOf": [
                             {
@@ -2103,6 +2257,11 @@
                               }
                             ]
                           },
+                          "providerReference": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "providerAccounts": {},
                           "createdAt": {
                             "anyOf": [
                               {
@@ -2139,6 +2298,166 @@
                         ],
                         "additionalProperties": false
                       }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wallets/{id}/provider-wallet": {
+      "post": {
+        "summary": "Back an existing wallet with a HePaid wallet",
+        "tags": [
+          "Wallets"
+        ],
+        "description": "Reserves a HePaid wallet for this savings wallet so future split savings move into it through the payment sandbox.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "identity": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "BVN",
+                          "NIN"
+                        ]
+                      },
+                      "number": {
+                        "type": "string",
+                        "pattern": "^\\d{11}$"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "number"
+                    ],
+                    "additionalProperties": false,
+                    "description": "BVN or NIN of the wallet owner. Passed to HePaid to reserve the savings wallet; never stored."
+                  }
+                },
+                "required": [
+                  "identity"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "userId": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "balance": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "providerReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "providerAccounts": {},
+                        "createdAt": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          ]
+                        },
+                        "updatedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "userId",
+                        "name",
+                        "type",
+                        "currency",
+                        "status",
+                        "balance",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -2220,6 +2539,11 @@
                             }
                           ]
                         },
+                        "providerReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "providerAccounts": {},
                         "createdAt": {
                           "anyOf": [
                             {
@@ -2366,6 +2690,11 @@
                             }
                           ]
                         },
+                        "providerReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "providerAccounts": {},
                         "createdAt": {
                           "anyOf": [
                             {
@@ -2480,6 +2809,11 @@
                             }
                           ]
                         },
+                        "providerReference": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "providerAccounts": {},
                         "createdAt": {
                           "anyOf": [
                             {
@@ -5531,7 +5865,7 @@
     },
     "/api/v1/cron/tick": {
       "get": {
-        "summary": "Scheduled tick: salary-cycle checks and webhook recovery (cron only)",
+        "summary": "Scheduled tick: pay-in sync, savings retries, salary-cycle checks and webhook recovery (cron only)",
         "tags": [
           "Admin"
         ],
