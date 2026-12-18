@@ -10,6 +10,14 @@ export type EmailTemplate =
   | 'split_completed'
   | 'transfer_failed';
 
+/** Templates that also raise an in-app notification (GET /api/v1/notifications). */
+const IN_APP_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
+  'kyc_result',
+  'salary_received',
+  'split_completed',
+  'transfer_failed',
+]);
+
 export interface SendEmailInput {
   to: string;
   userId?: string;
@@ -17,6 +25,8 @@ export interface SendEmailInput {
   subject: string;
   text: string;
   html?: string;
+  /** Optional structured payload stored on the in-app notification (ids, amounts). */
+  data?: Record<string, unknown>;
 }
 
 /**
@@ -43,6 +53,7 @@ export class EmailService {
   }
 
   async send(input: SendEmailInput): Promise<void> {
+    await this.notify(input);
     try {
       if (this.config.emailDriver === 'none') {
         await this.record(input, 'SKIPPED');
@@ -74,6 +85,27 @@ export class EmailService {
     }
   }
 
+  /**
+   * Store an in-app notification for key events. Like email, this never
+   * throws, so it cannot roll back financial operations.
+   */
+  private async notify(input: SendEmailInput): Promise<void> {
+    if (!input.userId || !IN_APP_TEMPLATES.has(input.template)) return;
+    try {
+      await this.prisma.notification.create({
+        data: {
+          userId: input.userId,
+          type: input.template,
+          title: input.subject,
+          body: input.text,
+          ...(input.data ? { data: JSON.parse(JSON.stringify(input.data, bigintReplacer)) } : {}),
+        },
+      });
+    } catch (err) {
+      this.logger.warn({ err: (err as Error).message, template: input.template }, 'in-app notification failed');
+    }
+  }
+
   private async record(
     input: SendEmailInput,
     status: 'SENT' | 'FAILED' | 'SKIPPED',
@@ -96,6 +128,10 @@ export class EmailService {
       // Logging failure must never break the caller.
     }
   }
+}
+
+function bigintReplacer(_key: string, v: unknown): unknown {
+  return typeof v === 'bigint' ? v.toString() : v;
 }
 
 function escapeHtml(s: string): string {

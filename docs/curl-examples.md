@@ -201,7 +201,22 @@ curl -s -X POST $BASE/api/v1/webhooks/dojah \
   -d '{"providerReference":"<dojah-reference>","status":"VERIFIED"}'
 ```
 
-## 12. Admin / ops
+## 12. Receipts and notifications
+
+```bash
+# Receipt for one salary split (allocations, totals, reconciled flag)
+curl -s $BASE/api/v1/split-executions/<executionId>/receipt -H "Authorization: Bearer $TOKEN"
+
+# Receipt for one beneficiary transfer (recipient, fee, status, ledger journals)
+curl -s $BASE/api/v1/transfers/<transferId>/receipt -H "Authorization: Bearer $TOKEN"
+
+# In-app notifications (salary_received, split_completed, transfer_failed, kyc_result)
+curl -s "$BASE/api/v1/notifications?unreadOnly=true" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST $BASE/api/v1/notifications/<notificationId>/read -H "Authorization: Bearer $TOKEN"
+curl -s -X POST $BASE/api/v1/notifications/read-all -H "Authorization: Bearer $TOKEN"
+```
+
+## 13. Admin / ops
 
 ```bash
 # Requires an ADMIN access token

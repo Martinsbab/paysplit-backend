@@ -1625,7 +1625,7 @@
                 "hepaid"
               ]
             },
-            "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events and executes splits automatically."
+            "description": "Verifies the HePaid-Signature header (HMAC-SHA256 of \"{t}.{raw body}\"), stores the event id for duplicate protection, verifies incoming payments with the provider, records salary events using the net credited amount (gross minus HePaid fee when the recipient bears it) and executes splits automatically. Transient processing failures return HTTP 503 while the event is stored in a retryable state; permanent failures return HTTP 200 with status FAILED."
           }
         },
         {
@@ -1849,6 +1849,141 @@
                 "reconcile"
               ]
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "List in-app notifications for the current user (newest first)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "notifications"
+              ]
+            },
+            "description": "Notification `type` is one of `salary_received`, `split_completed`, `transfer_failed`, `kyc_result`. `data` carries related ids (executionId, transferId, salaryEventId) and kobo amounts. The response includes `unreadCount`."
+          }
+        },
+        {
+          "name": "Mark one notification as read",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/:id/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "notifications",
+                ":id",
+                "read"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Mark all unread notifications as read",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/notifications/read-all",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "notifications",
+                "read-all"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Receipts",
+      "item": [
+        {
+          "name": "Receipt for a beneficiary transfer",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transfers/:id/receipt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "transfers",
+                ":id",
+                "receipt"
+              ]
+            },
+            "description": "Returns a printable receipt with sender, recipient, amount (kobo and formatted NGN), fee, status, provider reference and the ledger journal references for the transfer. `final` is false while the transfer is PENDING/PROCESSING."
+          }
+        },
+        {
+          "name": "Receipt for a salary split (one pay cycle)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/split-executions/:id/receipt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "split-executions",
+                ":id",
+                "receipt"
+              ]
+            },
+            "description": "Line-by-line breakdown of how one incoming salary was split: each allocation with its rule (FIXED kobo / PERCENTAGE basis points), target, amount and status, plus totals. `totals.reconciled` is true when savings + beneficiary + retained + reserved equals the salary amount."
           }
         }
       ]

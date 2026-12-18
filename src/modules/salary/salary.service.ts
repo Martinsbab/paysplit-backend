@@ -831,6 +831,7 @@ export class SalaryService {
           template: 'transfer_failed',
           subject: `Transfer failed: ${formatNaira(notify.amount)} NGN`,
           text: `Hello ${user.firstName},\n\nYour PaySplit transfer of ${formatNaira(notify.amount)} NGN to ${notify.name} failed. Reason: ${reason}.\n\nThe funds have been returned to your retained balance.`,
+          data: { transferId, executionId: outcome.executionId ?? null, amount: notify.amount },
         });
       }
     }
@@ -932,6 +933,7 @@ export class SalaryService {
       template: 'split_completed',
       subject: `Salary split ${execution.status.toLowerCase().replace(/_/g, ' ')} (${formatNaira(execution.totalAmount)} NGN)`,
       text: `Hello ${user.firstName},\n\nYour salary of ${formatNaira(execution.totalAmount)} NGN was processed.\nStatus: ${execution.status}\n\n${lines.join('\n')}\n- Retained balance: ${formatNaira(execution.retainedAmount)} NGN\n\nReference: ${execution.salaryEvent.providerReference}`,
+      data: { executionId: execution.id, salaryEventId: execution.salaryEventId, status: execution.status, totalAmount: execution.totalAmount },
     });
   }
 

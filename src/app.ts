@@ -30,6 +30,8 @@ import { transactionRoutes } from './modules/transactions/transactions.routes.js
 import { webhookRoutes } from './modules/webhooks/webhooks.routes.js';
 import { WebhookService } from './modules/webhooks/webhooks.service.js';
 import { schedulingRoutes } from './modules/scheduling/scheduling.routes.js';
+import { notificationRoutes } from './modules/notifications/notifications.routes.js';
+import { receiptRoutes } from './modules/receipts/receipts.routes.js';
 import type { PrismaClient } from '@prisma/client';
 
 export interface BuildAppOptions {
@@ -144,12 +146,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         { name: 'Split Rules' },
         { name: 'Salary Events' },
         { name: 'Transfers' },
+        { name: 'Receipts' },
         { name: 'Transactions' },
         { name: 'Balances' },
         { name: 'Statements' },
         { name: 'Dashboard' },
         { name: 'Webhooks' },
         { name: 'Salary Schedules' },
+        { name: 'Notifications' },
         { name: 'Admin' },
       ],
     },
@@ -270,6 +274,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       await transactionRoutes(api);
       await webhookRoutes(api);
       await schedulingRoutes(api);
+      await notificationRoutes(api);
+      await receiptRoutes(api);
     },
     { prefix: '/api/v1' },
   );

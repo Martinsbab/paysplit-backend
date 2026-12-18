@@ -35,6 +35,8 @@ const envSchema = z.object({
   ZEPTOMAIL_SMTP_PASS: z.string().default(''),
   KYC_UNVERIFIED_MAX_SALARY_KOBO: z.coerce.number().int().positive().default(5_000_000),
   RATE_LIMIT_ENABLED: z.string().optional(),
+  SCHEDULER_ENABLED: z.string().optional(),
+  SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(3_600_000),
 });
 
 export interface AppConfig {
@@ -66,6 +68,8 @@ export interface AppConfig {
   zeptoPass: string;
   kycUnverifiedMaxSalaryKobo: number;
   rateLimitEnabled: boolean;
+  schedulerEnabled: boolean;
+  schedulerIntervalMs: number;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -99,6 +103,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     zeptoPass: raw.ZEPTOMAIL_SMTP_PASS,
     kycUnverifiedMaxSalaryKobo: raw.KYC_UNVERIFIED_MAX_SALARY_KOBO,
     rateLimitEnabled: bool(raw.RATE_LIMIT_ENABLED, raw.NODE_ENV !== 'test'),
+    schedulerEnabled: bool(raw.SCHEDULER_ENABLED, raw.NODE_ENV !== 'test'),
+    schedulerIntervalMs: raw.SCHEDULER_INTERVAL_MS,
   };
   return { ...base, ...overrides };
 }

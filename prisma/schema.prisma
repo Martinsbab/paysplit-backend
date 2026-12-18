@@ -180,6 +180,7 @@ model User {
   salaryCycles      SalaryCycle[]
   auditLogs         AuditLog[]
   emailLogs         EmailLog[]
+  notifications     Notification[]
 }
 
 model RefreshToken {
@@ -621,4 +622,20 @@ model EmailLog {
   user User? @relation(fields: [userId], references: [id])
 
   @@index([userId])
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
 }

@@ -18,11 +18,12 @@ PaySplit is a fintech backend that automatically splits incoming salaries into s
 - **Durable webhooks** — HePaid events are stored before processing, claimed atomically, and retried on transient provider/database failures (HTTP 503 to HePaid plus a periodic internal recovery worker that recovers events after outages and restarts). Permanent validation failures are recorded as `FAILED` without moving funds.
 - **Double-entry ledger** — balanced journals for salary received, HePaid provider fees, wallet allocations, beneficiary transfer initiation, completion, failure reversals and reversals. Posted records are never deleted. Idempotent by unique journal reference.
 - **Transfer lifecycle** — `PENDING → PROCESSING → SUCCEEDED / FAILED / REVERSED`; pending transfers stay pending until confirmed; safe retries via provider `Idempotency-Key` and a reconcile endpoint.
-- **Salary schedules / cycles** — monthly expected dates, due checks and cycle records. A scheduled date is never proof that funds arrived; only verified incoming payments fund distributions.
+- **Salary schedules / cycles** — monthly expected dates, due checks and cycle records, checked automatically by an in-process scheduler (`SCHEDULER_INTERVAL_MS`, hourly by default). Each schedule has at most one cycle per month (unique `scheduleId + cycleMonth`), so a cycle can never run twice. A scheduled date is never proof that funds arrived; only verified incoming payments fund distributions.
 - **Transactions, statements, balances, dashboard** — history, details, wallet balances, statement data with opening/closing balances, financial summary.
-- **Notifications** — transactional email through ZeptoMail SMTP (nodemailer) with a console driver for local development. Email failures never roll back financial operations.
+- **Notifications** — in-app notifications (`GET /notifications`, mark read / read all) plus transactional email through ZeptoMail SMTP (nodemailer) with a console driver for local development, for salary received, split completed, transfer failed and KYC result. Notification and email failures never roll back financial operations.
+- **Receipts** — printable receipts for each beneficiary transfer (with its ledger journals) and each salary split (line-by-line allocations and a reconciliation check).
 - **Security** — input validation (Zod), rate limiting, CORS, Helmet headers, webhook HMAC verification against raw bytes, idempotency keys, audit log, secret redaction in logs, safe error envelope.
-- **Tests** — 59 automated tests (23 unit + 36 integration against real PostgreSQL).
+- **Tests** — 60 automated tests (23 unit + 37 integration against real PostgreSQL).
 
 ---
 
@@ -133,6 +134,7 @@ All configuration is via environment variables. See [.env.example](.env.example)
 | `EMAIL_DRIVER` | `smtp` (ZeptoMail), `console` (dev logging) or `none` |
 | `ZEPTOMAIL_SMTP_*`, `EMAIL_FROM` | ZeptoMail SMTP credentials and sender |
 | `KYC_UNVERIFIED_MAX_SALARY_KOBO` | Per-event split limit for users without VERIFIED KYC (default 5,000,000 kobo = ₦50,000) |
+| `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_MS` | Automatic pay-cycle checker (on outside tests; default every hour) |
 
 `.env` and `.env.*` are gitignored; only `.env.example` is committed.
 
@@ -154,6 +156,8 @@ Response envelope: `{ "success": true, "data": ... }` or `{ "success": false, "e
 | Split rules | `POST /split-rules`, `GET /split-rules`, `GET/PUT/DELETE /split-rules/:id`, `POST /split-rules/:id/preview` |
 | Salary events | `POST /salary-events/verify`, `POST /salary-events/:id/execute`, `GET /salary-events`, `GET /salary-events/:id`, `GET /split-executions`, `GET /split-executions/:id` |
 | Transfers | `GET /transfers`, `GET /transfers/:id`, `POST /transfers/:id/reconcile` |
+| Receipts | `GET /transfers/:id/receipt`, `GET /split-executions/:id/receipt` |
+| Notifications | `GET /notifications`, `POST /notifications/:id/read`, `POST /notifications/read-all` |
 | Transactions | `GET /transactions`, `GET /transactions/:id` |
 | Balances / statements | `GET /balances`, `GET /statements` |
 | Dashboard | `GET /dashboard/summary` |
@@ -299,8 +303,8 @@ Failed transfers are returned to `retained`, so the identity always holds. Walle
 
 ```bash
 npm run test:unit         # 23 unit tests (split engine + HePaid fee helpers; no database)
-npm run test:integration  # 36 integration tests against embedded PostgreSQL
-npm test                  # all 59 tests
+npm run test:integration  # 37 integration tests against embedded PostgreSQL
+npm test                  # all 60 tests
 npm run typecheck
 npm run lint
 npm run build
@@ -310,7 +314,7 @@ The integration suite starts a disposable embedded PostgreSQL on port 5434, runs
 
 Covered scenarios include: registration/login/refresh rotation/reuse detection/logout/password reset/email verification/RBAC; ownership isolation; KYC verification states, raw identifier non-storage, provider outage handling and tier limits; collection accounts; wallet and beneficiary CRUD and validation; split rule CRUD/preview; the ₦600,000 mixed example; rounding and determinism; insufficient funds and invalid rules; HePaid recipient-paid, sender-paid, zero and malformed fee handling and net-credited distribution; webhook signature rejection, invalid payloads, duplicate and concurrent deliveries, provider outages/timeouts, database failure, durable retry and recovery after restart; duplicate salary references; pending transfer success/failure/reversal; definitive vs ambiguous provider errors and reconcile; ledger balance and wallet reconciliation; notifications; statements, balances and dashboard; salary cycles.
 
-**Last run result:** `Test Files 8 passed (8)`, `Tests 59 passed (59)`.
+**Last run result:** `Test Files 9 passed (9)`, `Tests 60 passed (60)`.
 
 ---
 
