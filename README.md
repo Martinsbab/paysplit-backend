@@ -2,6 +2,8 @@
 
 PaySplit is a fintech backend that automatically splits incoming salaries into savings wallets and beneficiary transfers using configurable fixed and percentage rules. Every movement is recorded in an auditable double-entry ledger. It supports separate web and mobile clients through a versioned REST API (`/api/v1`) with OpenAPI/Swagger documentation.
 
+**Live API:** https://paysplit-backend-weld.vercel.app · Swagger UI: https://paysplit-backend-weld.vercel.app/docs · Health: https://paysplit-backend-weld.vercel.app/health
+
 > **Money rule:** every NGN amount in the API, database and engine is an **integer in kobo** (1 NGN = 100 kobo). No floating-point arithmetic is used for financial calculations.
 
 ---
@@ -322,7 +324,16 @@ Covered scenarios include: registration/login/refresh rotation/reuse detection/l
 
 Deployment configuration is included: [Dockerfile](Dockerfile), [render.yaml](render.yaml) (Render Blueprint: web service + free PostgreSQL), [docker-compose.yml](docker-compose.yml) for a self-hosted run.
 
-A **live public deployment could not be created** from the build environment because hosting providers require an authenticated account (no cloud credentials are available in the sandbox). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the exact blocker, verified local URLs, and step-by-step Render/Railway instructions. No live URL is claimed here because none was created.
+**Live deployment:** https://paysplit-backend-weld.vercel.app (Vercel serverless, Node 22, `iad1`) backed by a Neon serverless PostgreSQL database.
+
+| URL | Purpose |
+|---|---|
+| https://paysplit-backend-weld.vercel.app/health | Health and database check |
+| https://paysplit-backend-weld.vercel.app/docs | Swagger UI |
+| https://paysplit-backend-weld.vercel.app/docs/json | OpenAPI JSON |
+| https://paysplit-backend-weld.vercel.app/api/v1 | API base path |
+
+How it is deployed: [api/index.mjs](api/index.mjs) wraps the compiled Fastify app as a Vercel function, and [vercel.json](vercel.json) runs `prisma generate`, `prisma migrate deploy` (using `DATABASE_URL_UNPOOLED`) and `tsc` on every build. Because serverless functions don't keep a background timer, a daily Vercel Cron calls `/api/v1/cron/tick` (protected by `CRON_SECRET`) to run the salary-cycle scheduler. Required environment variables are listed in [Quick start](#quick-start-local); secrets are stored as sensitive Vercel variables and are never committed. The Dockerfile and Render Blueprint remain available for container hosting; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ---
 
@@ -339,7 +350,6 @@ A 3–5 minute demo script with curl commands is in [docs/DEMO.md](docs/DEMO.md)
 | HePaid live sandbox calls | Blocked by missing credential | Adapter implemented from official docs (including `POST /v1/transactions/{reference}/verify` and fee rules); needs `HEPAID_SECRET_KEY` and `HEPAID_WEBHOOK_SECRET` from the HePaid test console. |
 | Dojah live sandbox calls | Blocked by missing credential | Adapter implemented from official docs; needs `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` (sandbox base URL can be set via `DOJAH_BASE_URL=https://sandbox.dojah.io`). |
 | ZeptoMail delivery | Blocked by missing credential | SMTP transport implemented; needs `ZEPTOMAIL_SMTP_USER` / `ZEPTOMAIL_SMTP_PASS`. |
-| Live public deployment | Blocked by account requirement | Dockerfile + Render Blueprint provided. No hosting credentials available to the agent. |
 | Liveness selfie data | Not stored | Only the verification result is stored. Liveness is a single check; face-match against the ID photo is not combined by the engine. |
 | Transfer creation source | HePaid wallet balance | Transfers use `sourceWallet` = the user's collection wallet reference. In HePaid test mode transfers require the product/organization balance at the gateway to be funded; insufficient provider balance is treated as a definitive transfer failure and reversed to retained. |
 | Provider callback for Dojah | Optional | Direct NIN/BVN/liveness calls update verification synchronously; the callback endpoint is available for hosted-flow references. |

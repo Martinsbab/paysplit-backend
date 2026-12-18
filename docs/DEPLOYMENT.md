@@ -2,7 +2,7 @@
 
 ## Current status
 
-- **Live public deployment:** NOT DEPLOYED — blocked by account requirement. The build sandbox has no credentials for any hosting provider (Render, Railway, Fly.io, etc.). No live URL is invented or claimed.
+- **Live public deployment:** https://paysplit-backend-weld.vercel.app on Vercel (serverless function `api/index.mjs`, config in `vercel.json`) with a Neon PostgreSQL database. Migrations run during each build via `prisma migrate deploy` on `DATABASE_URL_UNPOOLED`; a daily Vercel Cron hits `/api/v1/cron/tick`.
 - **Verified locally:** production build (`npm run build`) starts with `node dist/server.js`; `GET /health` returned `{"status":"ok","database":"up"}`, Swagger UI returned HTTP 200 at `/docs/`, and registration worked against PostgreSQL on `http://localhost:3000`.
 - **Deployment artifacts provided:** `Dockerfile`, `render.yaml` (Render Blueprint with managed PostgreSQL), `docker-compose.yml`.
 
