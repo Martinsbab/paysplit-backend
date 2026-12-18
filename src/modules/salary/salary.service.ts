@@ -30,7 +30,7 @@ export interface IncomingSalaryInput {
   senderBankCode?: string;
   receivedAt: Date;
   rawMetadata?: Record<string, unknown>;
-  source: 'WEBHOOK' | 'MANUAL_VERIFY';
+  source: 'WEBHOOK' | 'MANUAL_VERIFY' | 'SYNC';
 }
 
 export class SalaryService {
@@ -317,6 +317,7 @@ export class SalaryService {
     const zeroAllocs = computation.allocations.filter((a) => a.amount > 0n);
     const executionId = newId();
     const createdTransferIds: string[] = [];
+    const savingsMoveIds: string[] = [];
 
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -454,8 +455,13 @@ export class SalaryService {
             const ruleItem = alloc.ruleItemId
               ? await tx.splitRuleItem.findUnique({ where: { id: alloc.ruleItemId } })
               : null;
+            // A wallet backed by a HePaid wallet also receives the money at the
+            // provider: the move is queued here and sent after commit.
+            const movesAtProvider = Boolean(wallet.providerReference && alloc.amount > 0n);
+            const savingsAllocationId = newId();
             await tx.splitAllocation.create({
               data: {
+                id: savingsAllocationId,
                 splitExecutionId: executionId,
                 ruleItemId: ruleItem ? ruleItem.id : null,
                 kind: 'WALLET',
@@ -466,8 +472,15 @@ export class SalaryService {
                 targetName: alloc.targetName,
                 walletId: wallet.id,
                 status: 'COMPLETED',
+                ...(movesAtProvider
+                  ? {
+                      providerReference: `pssv_${savingsAllocationId.replace(/-/g, '')}`,
+                      providerStatus: 'PENDING',
+                    }
+                  : {}),
               },
             });
+            if (movesAtProvider) savingsMoveIds.push(savingsAllocationId);
             savings += alloc.amount;
           } else {
             const beneficiary = await tx.beneficiary.findFirstOrThrow({
@@ -560,9 +573,12 @@ export class SalaryService {
       throw err;
     }
 
-    // 4. Initiate provider transfers after the money transaction commits.
+    // 4. Initiate provider transfers and savings moves after the money transaction commits.
     for (const transferId of createdTransferIds) {
       await this.initiateTransfer(transferId);
+    }
+    for (const allocationId of savingsMoveIds) {
+      await this.pushSavingsMove(allocationId);
     }
 
     const finalResult = await this.executionResult(executionId, false);
@@ -579,6 +595,237 @@ export class SalaryService {
       },
     });
     return { execution, alreadyProcessed };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Savings moves at the payment provider
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Move a savings allocation from the collection wallet into the savings
+   * wallet's own HePaid wallet. Safe to call repeatedly: the credit reference
+   * and Idempotency-Key are fixed per allocation, so HePaid never moves it twice.
+   */
+  async pushSavingsMove(allocationId: string): Promise<'SUCCEEDED' | 'PENDING' | 'FAILED' | 'SKIPPED'> {
+    const allocation = await this.prisma.splitAllocation.findUnique({
+      where: { id: allocationId },
+      include: { wallet: true, splitExecution: { include: { salaryEvent: { include: { collectionAccount: true } } } } },
+    });
+    if (!allocation?.providerReference || !allocation.wallet?.providerReference) return 'SKIPPED';
+    if (allocation.providerStatus === 'SUCCEEDED' || allocation.providerStatus === 'FAILED') {
+      return allocation.providerStatus;
+    }
+    const source = allocation.splitExecution.salaryEvent.collectionAccount.providerReference;
+    const reference = allocation.providerReference;
+    const done = async (status: 'SUCCEEDED' | 'PENDING' | 'FAILED', error?: string) => {
+      await this.prisma.splitAllocation.update({
+        where: { id: allocation.id },
+        data: { providerStatus: status, providerError: error ? error.slice(0, 500) : null },
+      });
+      return status;
+    };
+    try {
+      await this.paymentProvider.creditWallet({
+        walletReference: allocation.wallet.providerReference,
+        reference,
+        idempotencyKey: reference,
+        amount: allocation.amount,
+        currency: 'NGN',
+        narration: `PaySplit savings: ${allocation.targetName}`.slice(0, 100),
+        sourceWalletReference: source,
+        metadata: { allocationId: allocation.id, userId: allocation.wallet.userId },
+      });
+      return done('SUCCEEDED');
+    } catch (err) {
+      if (err instanceof ProviderApiError) {
+        if (err.code === 'duplicate_reference') {
+          // Already moved by an earlier attempt whose response was lost.
+          const existing = await this.paymentProvider.getWalletCredit(reference).catch(() => null);
+          if (existing && existing.amount === allocation.amount) return done('SUCCEEDED');
+        }
+        // Definitive refusals stop retrying; the money stays in the collection
+        // wallet and the ledger still shows it in the savings wallet.
+        if (err.definitive) return done('FAILED', `${err.code}: ${err.message}`);
+        return done('PENDING', `retryable ${err.code}: ${err.message}`);
+      }
+      return done('PENDING', `retryable: ${(err as Error).message}`);
+    }
+  }
+
+  /** Retry savings moves whose outcome was ambiguous (network errors, provider outages). */
+  async retryPendingSavingsMoves(limit = 50) {
+    const pending = await this.prisma.splitAllocation.findMany({
+      where: { providerStatus: 'PENDING' },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+      select: { id: true },
+    });
+    const results = { attempted: pending.length, succeeded: 0, failed: 0, pending: 0 };
+    for (const a of pending) {
+      const status = await this.pushSavingsMove(a.id);
+      if (status === 'SUCCEEDED') results.succeeded += 1;
+      else if (status === 'FAILED') results.failed += 1;
+      else if (status === 'PENDING') results.pending += 1;
+    }
+    return results;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pay-in detection by statement sync (works without webhooks)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Read the collection wallet's statement at HePaid and register every new
+   * salary credit, then split it automatically. Each credit is confirmed with
+   * the provider before any money is recognised, and the provider reference is
+   * unique, so a credit seen by a webhook, a sync and a manual verify is only
+   * ever registered and split once.
+   */
+  async syncCollectionAccount(collectionAccountId: string, userId?: string) {
+    const account = await this.prisma.collectionAccount.findUnique({ where: { id: collectionAccountId } });
+    if (!account || (userId && account.userId !== userId)) throw notFound('Collection account not found.');
+    if (account.status !== 'ACTIVE') {
+      throw unprocessable('collection_account_inactive', 'The collection account is not active.');
+    }
+    if (!this.paymentProvider.configured) {
+      throw serviceUnavailable('payment_provider_not_configured', 'Payment provider credentials are not configured.');
+    }
+
+    const entries = await this.paymentProvider.listWalletEntries(account.providerReference, 1, 50);
+    const incoming = entries.filter(
+      (e) =>
+        (e.type === 'TopUp' || e.type === 'Credit') &&
+        e.amount > 0n &&
+        e.reference &&
+        (e.status === undefined || e.status === 'Succeeded') &&
+        new Date(e.createdAt) >= new Date(account.createdAt.getTime() - 60_000),
+    );
+    const outcome: {
+      checked: number;
+      registered: { salaryEventId: string; providerReference: string; creditedAmount: bigint; executionId?: string; note?: string }[];
+      skipped: { providerReference: string; reason: string }[];
+    } = { checked: incoming.length, registered: [], skipped: [] };
+
+    // Oldest first so salary events are recorded in the order they arrived.
+    for (const entry of incoming.reverse()) {
+      const reference = entry.reference!;
+      const known = await this.prisma.salaryEvent.findUnique({
+        where: { provider_providerReference: { provider: this.paymentProvider.name, providerReference: reference } },
+      });
+      if (known) continue;
+
+      let input: IncomingSalaryInput;
+      if (entry.type === 'TopUp') {
+        const verified = await this.paymentProvider.verifyIncomingPayment(reference);
+        if (!verified.found || verified.status !== 'Succeeded' || verified.creditedAmount <= 0n) {
+          outcome.skipped.push({ providerReference: reference, reason: `not confirmed (${verified.status})` });
+          continue;
+        }
+        if (verified.walletId && account.providerWalletId && verified.walletId !== account.providerWalletId) {
+          outcome.skipped.push({ providerReference: reference, reason: 'belongs to another wallet' });
+          continue;
+        }
+        if (verified.currency !== 'NGN' || verified.creditedAmount > verified.amountPaid) {
+          outcome.skipped.push({ providerReference: reference, reason: 'invalid amount or currency' });
+          continue;
+        }
+        input = {
+          collectionAccountId: account.id,
+          providerReference: verified.reference,
+          providerTransactionId: verified.providerTransactionId,
+          amount: verified.amount,
+          amountPaid: verified.amountPaid,
+          fee: verified.fee,
+          feePaidBy: verified.feePaidBy,
+          creditedAmount: verified.creditedAmount,
+          currency: verified.currency,
+          senderName: verified.sender?.accountName,
+          senderAccountNumber: verified.sender?.accountNumber,
+          senderBankCode: verified.sender?.bankCode,
+          receivedAt: new Date(entry.createdAt),
+          rawMetadata: { detectedBy: 'statement_sync', entryId: entry.id },
+          source: 'SYNC',
+        };
+      } else {
+        const credit = await this.paymentProvider.getWalletCredit(reference);
+        if (!credit || credit.walletReference !== account.providerReference || credit.amount !== entry.amount) {
+          outcome.skipped.push({ providerReference: reference, reason: 'credit not confirmed by provider' });
+          continue;
+        }
+        if (credit.currency !== 'NGN') {
+          outcome.skipped.push({ providerReference: reference, reason: 'unsupported currency' });
+          continue;
+        }
+        input = {
+          collectionAccountId: account.id,
+          providerReference: credit.reference,
+          providerTransactionId: credit.id,
+          amount: credit.amount,
+          amountPaid: credit.amount,
+          fee: 0n,
+          feePaidBy: null,
+          creditedAmount: credit.amount,
+          currency: credit.currency,
+          senderName: credit.sourceWalletReference ? `HePaid wallet ${credit.sourceWalletReference}` : 'HePaid sandbox credit',
+          receivedAt: new Date(credit.createdAt),
+          rawMetadata: { detectedBy: 'statement_sync', entryId: entry.id, kind: 'wallet_credit' },
+          source: 'SYNC',
+        };
+      }
+
+      const event = await this.registerSalaryEvent(account.userId, account.id, input);
+      const executed = await this.autoExecute(account.userId, event.id, `sync:${reference}`);
+      outcome.registered.push({
+        salaryEventId: event.id,
+        providerReference: reference,
+        creditedAmount: input.creditedAmount,
+        ...executed,
+      });
+    }
+    return outcome;
+  }
+
+  /** Sync every active collection account (scheduled job). */
+  async syncAllCollectionAccounts(limit = 200) {
+    if (!this.paymentProvider.configured) return { accounts: 0, registered: 0, errors: 0 };
+    const accounts = await this.prisma.collectionAccount.findMany({
+      where: { status: 'ACTIVE', provider: this.paymentProvider.name },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+      select: { id: true },
+    });
+    let registered = 0;
+    let errors = 0;
+    for (const a of accounts) {
+      try {
+        const r = await this.syncCollectionAccount(a.id);
+        registered += r.registered.length;
+      } catch {
+        errors += 1;
+      }
+    }
+    return { accounts: accounts.length, registered, errors };
+  }
+
+  /**
+   * Split a newly verified salary automatically. Business refusals (KYC limits,
+   * fixed amounts above the salary, no default rule) are recorded on the salary
+   * event for a manual retry; transient errors propagate.
+   */
+  async autoExecute(userId: string, salaryEventId: string, idempotencyKey: string) {
+    try {
+      const result = await this.executeSplit(userId, salaryEventId, idempotencyKey);
+      return { executionId: result.execution.id, note: result.alreadyProcessed ? 'Already processed.' : undefined };
+    } catch (err) {
+      if (err instanceof AppError && err.statusCode < 500) {
+        await this.prisma.salaryEvent.update({
+          where: { id: salaryEventId },
+          data: { failureReason: err.message.slice(0, 500) },
+        });
+        return { note: `Split not executed: ${err.message}` };
+      }
+      throw err;
+    }
   }
 
   // ---------------------------------------------------------------------------

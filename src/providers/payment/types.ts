@@ -72,6 +72,43 @@ export interface PaymentTransferResult {
   failureReason?: string;
 }
 
+/** One movement on a provider wallet statement (positive amounts are money in). */
+export interface WalletEntry {
+  id: string;
+  type: string;
+  status?: string;
+  amount: bigint;
+  fee: bigint;
+  reference?: string;
+  createdAt: string;
+  sender?: { accountName?: string; accountNumber?: string; bankCode?: string };
+}
+
+/** A wallet credit: money moved inside the provider into a wallet, settled at once. */
+export interface WalletCreditResult {
+  id: string;
+  reference: string;
+  walletReference: string;
+  sourceWalletReference?: string;
+  amount: bigint;
+  currency: string;
+  createdAt: string;
+}
+
+export interface CreditWalletInput {
+  /** The wallet to credit (our reference for it). */
+  walletReference: string;
+  /** The credit's own unique reference. */
+  reference: string;
+  idempotencyKey: string;
+  amount: bigint;
+  currency: string;
+  narration: string;
+  /** Pay out of this wallet instead of the organisation balance. */
+  sourceWalletReference?: string;
+  metadata?: Record<string, string>;
+}
+
 export class ProviderApiError extends Error {
   readonly provider: string;
   readonly code: string;
@@ -105,4 +142,12 @@ export interface PaymentProvider {
   createTransfer(input: CreateTransferInput): Promise<PaymentTransferResult>;
   getTransfer(reference: string): Promise<PaymentTransferResult>;
   verifyWebhookSignature(rawBody: string, signatureHeader: string): boolean;
+  /** True when the provider runs against its sandbox (test keys). */
+  readonly testMode: boolean;
+  /** Newest-first statement of a provider wallet. */
+  listWalletEntries(walletReference: string, page?: number, pageSize?: number): Promise<WalletEntry[]>;
+  /** A wallet credit by its reference, or null when it does not exist. */
+  getWalletCredit(reference: string): Promise<WalletCreditResult | null>;
+  /** Move money into a wallet inside the provider (no gateway, no fee). */
+  creditWallet(input: CreditWalletInput): Promise<WalletCreditResult>;
 }

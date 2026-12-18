@@ -112,7 +112,7 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
     {
       schema: {
         tags: ['Admin'],
-        summary: 'Scheduled tick: salary-cycle checks and webhook recovery (cron only)',
+        summary: 'Scheduled tick: pay-in sync, savings retries, salary-cycle checks and webhook recovery (cron only)',
         description: 'Requires `Authorization: Bearer <CRON_SECRET>`. Safe to run repeatedly: one cycle per schedule per month.',
         response: { 200: envelope(z.any()) },
       },
@@ -127,9 +127,16 @@ export async function schedulingRoutes(app: FastifyInstance): Promise<void> {
         const { AppError } = await import('../../lib/errors.js');
         throw new AppError(401, 'unauthorized', 'Invalid cron credentials.');
       }
+      const salary = new SalaryService(app.prisma, app.config, app.paymentProvider, app.emailService);
+      // Pay-ins first so the pay-cycle check sees salaries that arrived without a webhook.
+      const payIns = await salary.syncAllCollectionAccounts();
+      const savingsMoves = await salary.retryPendingSavingsMoves();
       const cycles = await service.checkDueCycles(new Date());
       const webhooks = await app.webhookService.processDueEvents();
-      return { success: true as const, data: serialize({ cyclesChecked: cycles.checked, webhooks }) };
+      return {
+        success: true as const,
+        data: serialize({ payIns, savingsMoves, cyclesChecked: cycles.checked, webhooks }),
+      };
     },
   );
 

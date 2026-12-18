@@ -276,6 +276,10 @@ model Wallet {
   currency  String       @default("NGN")
   status    WalletStatus @default(ACTIVE)
   balance   BigInt       @default(0)
+  /// Our reference for the wallet at the payment provider (HePaid wallet), when provisioned.
+  providerReference String?  @unique
+  providerWalletId  String?
+  providerAccounts  Json?
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
@@ -423,6 +427,10 @@ model SplitAllocation {
   walletId         String?
   status           AllocationStatus @default(PENDING)
   failureReason    String?
+  /// Savings moves at the payment provider: credit reference, PENDING | SUCCEEDED | FAILED, last error.
+  providerReference String?         @unique
+  providerStatus    String?
+  providerError     String?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
 

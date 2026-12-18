@@ -11,6 +11,9 @@ import {
   type PaymentTransferResult,
   type ProviderTransferStatus,
   type ResolvedBankAccount,
+  type WalletEntry,
+  type WalletCreditResult,
+  type CreditWalletInput,
 } from '../../src/providers/payment/types.js';
 import {
   KycProviderError,
@@ -30,6 +33,11 @@ export type TransferBehavior = 'pending' | 'succeed' | 'fail' | 'definitive_erro
 export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'hepaid';
   readonly configured = true;
+  readonly testMode = true;
+  entries = new Map<string, WalletEntry[]>();
+  credits = new Map<string, WalletCreditResult>();
+  creditCalls = 0;
+  creditError: Error | null = null;
 
   wallets = new Map<string, { walletId: string; accounts: { bankCode: string; bankName: string; accountNumber: string; accountName: string }[] }>();
   incoming = new Map<string, IncomingPayment>();
@@ -144,6 +152,87 @@ export class FakePaymentProvider implements PaymentProvider {
     if (!existing) throw new Error(`Unknown fake transfer ${reference}`);
     existing.status = status;
     if (failureReason) existing.failureReason = failureReason;
+  }
+
+  async listWalletEntries(walletReference: string): Promise<WalletEntry[]> {
+    if (!this.wallets.has(walletReference)) {
+      throw new ProviderApiError('hepaid', 'not_found', 'Wallet not found.', 404, true);
+    }
+    return [...(this.entries.get(walletReference) ?? [])].reverse();
+  }
+
+  async getWalletCredit(reference: string): Promise<WalletCreditResult | null> {
+    return this.credits.get(reference) ?? null;
+  }
+
+  async creditWallet(input: CreditWalletInput): Promise<WalletCreditResult> {
+    this.creditCalls += 1;
+    if (this.creditError) throw this.creditError;
+    const existing = this.credits.get(input.reference);
+    if (existing) {
+      throw new ProviderApiError('hepaid', 'duplicate_reference', 'Duplicate reference.', 409, true);
+    }
+    if (!this.wallets.has(input.walletReference)) {
+      throw new ProviderApiError('hepaid', 'wallet_not_found', 'Wallet not found.', 422, true);
+    }
+    const credit: WalletCreditResult = {
+      id: this.nextId('hpcredit'),
+      reference: input.reference,
+      walletReference: input.walletReference,
+      sourceWalletReference: input.sourceWalletReference,
+      amount: input.amount,
+      currency: input.currency,
+      createdAt: new Date().toISOString(),
+    };
+    this.credits.set(input.reference, credit);
+    this.pushEntry(input.walletReference, {
+      id: this.nextId('hpentry'),
+      type: 'Credit',
+      status: 'Succeeded',
+      amount: input.amount,
+      fee: 0n,
+      reference: input.reference,
+      createdAt: credit.createdAt,
+    });
+    if (input.sourceWalletReference) {
+      this.pushEntry(input.sourceWalletReference, {
+        id: this.nextId('hpentry'),
+        type: 'WalletCredit',
+        status: 'Succeeded',
+        amount: -input.amount,
+        fee: 0n,
+        reference: input.reference,
+        createdAt: credit.createdAt,
+      });
+    }
+    return credit;
+  }
+
+  private pushEntry(walletReference: string, entry: WalletEntry) {
+    const list = this.entries.get(walletReference) ?? [];
+    list.push(entry);
+    this.entries.set(walletReference, list);
+  }
+
+  /** Simulate a bank transfer into a collection wallet that shows on its statement (no webhook). */
+  addTopUpEntry(walletReference: string, input: { reference: string; amountKobo: number; senderName?: string }) {
+    const wallet = this.wallets.get(walletReference);
+    if (!wallet) throw new Error(`Unknown fake wallet ${walletReference}`);
+    this.addIncomingPayment({
+      reference: input.reference,
+      walletId: wallet.walletId,
+      amountKobo: input.amountKobo,
+      senderName: input.senderName,
+    });
+    this.pushEntry(walletReference, {
+      id: this.nextId('hpentry'),
+      type: 'TopUp',
+      status: 'Succeeded',
+      amount: BigInt(input.amountKobo),
+      fee: 0n,
+      reference: input.reference,
+      createdAt: new Date().toISOString(),
+    });
   }
 
   verifyWebhookSignature(rawBody: string, signatureHeader: string): boolean {

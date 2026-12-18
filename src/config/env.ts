@@ -37,6 +37,7 @@ const envSchema = z.object({
   RATE_LIMIT_ENABLED: z.string().optional(),
   SCHEDULER_ENABLED: z.string().optional(),
   CRON_SECRET: z.string().default(''),
+  SANDBOX_SIMULATION_ENABLED: z.string().optional(),
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(3_600_000),
 });
 
@@ -72,6 +73,8 @@ export interface AppConfig {
   schedulerEnabled: boolean;
   schedulerIntervalMs: number;
   cronSecret: string;
+  /** Allows the sandbox pay-in simulator (only ever active with a provider test key). */
+  sandboxSimulationEnabled: boolean;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -108,6 +111,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     schedulerEnabled: bool(raw.SCHEDULER_ENABLED, raw.NODE_ENV !== 'test'),
     schedulerIntervalMs: raw.SCHEDULER_INTERVAL_MS,
     cronSecret: raw.CRON_SECRET,
+    sandboxSimulationEnabled: raw.SANDBOX_SIMULATION_ENABLED === 'true',
   };
   return { ...base, ...overrides };
 }

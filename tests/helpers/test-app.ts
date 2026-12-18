@@ -31,6 +31,8 @@ export const testConfig: Partial<AppConfig> = {
   emailFrom: 'PaySplit <no-reply@paysplit.test>',
   kycUnverifiedMaxSalaryKobo: 5_000_000,
   rateLimitEnabled: false,
+  sandboxSimulationEnabled: true,
+  cronSecret: 'test-cron-secret',
 };
 
 export interface TestContext {

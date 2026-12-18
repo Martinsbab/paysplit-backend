@@ -1,18 +1,102 @@
+import crypto from 'node:crypto';
 import type { PrismaClient, WalletStatus, WalletType } from '@prisma/client';
-import { conflict, notFound } from '../../lib/errors.js';
+import { AppError, conflict, notFound, serviceUnavailable, unprocessable } from '../../lib/errors.js';
 import { LedgerService } from '../../services/ledger.service.js';
+import type { PaymentProvider } from '../../providers/payment/types.js';
+import { ProviderApiError } from '../../providers/payment/types.js';
+
+export type IdentityInput = { type: 'BVN' | 'NIN'; number: string };
 
 export class WalletService {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly provider?: PaymentProvider,
+  ) {}
 
-  async create(userId: string, input: { name: string; type?: WalletType }) {
+  /**
+   * Reserve a HePaid wallet that holds this savings wallet's money at the
+   * provider. Split savings are then moved into it from the collection
+   * account through the payment sandbox. The BVN/NIN is passed through to the
+   * provider and never stored.
+   */
+  private async reserveProviderWallet(userId: string, walletId: string, name: string, identity: IdentityInput) {
+    if (!this.provider?.configured) {
+      throw serviceUnavailable(
+        'payment_provider_not_configured',
+        'Payment provider credentials are not configured. Set HEPAID_SECRET_KEY.',
+      );
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw notFound();
+    const reference = `pssav_${walletId.replace(/-/g, '')}`;
+    const fullName = `${user.firstName} ${user.lastName}`.trim();
+    try {
+      const result = await this.provider.createCollectionAccount({
+        reference,
+        // A separate provider customer per savings wallet: HePaid allows one open wallet per customer.
+        customer: { email: user.email, name: fullName, externalId: `${user.id}:savings:${walletId}` },
+        accountName: `${fullName} ${name}`.slice(0, 100),
+        identity,
+        metadata: { userId: user.id, walletId, purpose: 'savings' },
+      });
+      if (result.status === 'FAILED') {
+        throw unprocessable('provider_wallet_failed', result.failureReason ?? 'The provider could not open the wallet.');
+      }
+      return { reference, providerWalletId: result.providerWalletId, accounts: result.accounts };
+    } catch (err) {
+      if (err instanceof ProviderApiError) {
+        if (err.code === 'not_configured') throw serviceUnavailable('payment_provider_not_configured', err.message);
+        if (!err.definitive) {
+          throw new AppError(502, 'payment_provider_error', `Payment provider error: ${err.message}`);
+        }
+        throw unprocessable(`provider_${err.code}`, `Payment provider refused the savings wallet: ${err.message}`);
+      }
+      throw err;
+    }
+  }
+
+  async create(userId: string, input: { name: string; type?: WalletType; identity?: IdentityInput }) {
+    const id = crypto.randomUUID();
+    const provider = input.identity
+      ? await this.reserveProviderWallet(userId, id, input.name.trim(), input.identity)
+      : null;
     return this.prisma.$transaction(async (tx) => {
       const wallet = await tx.wallet.create({
-        data: { userId, name: input.name.trim(), type: input.type ?? 'SAVINGS' },
+        data: {
+          id,
+          userId,
+          name: input.name.trim(),
+          type: input.type ?? 'SAVINGS',
+          ...(provider
+            ? {
+                providerReference: provider.reference,
+                providerWalletId: provider.providerWalletId,
+                providerAccounts: provider.accounts as unknown as object,
+              }
+            : {}),
+        },
       });
       const ledger = new LedgerService(tx);
       await ledger.ensureWalletAccount(wallet.id, userId, wallet.name);
       return wallet;
+    });
+  }
+
+  /** Back an existing wallet with a provider wallet so split savings move through the sandbox. */
+  async attachProviderWallet(userId: string, id: string, identity: IdentityInput) {
+    const wallet = await this.get(userId, id);
+    if (wallet.providerReference) {
+      throw conflict('provider_wallet_exists', 'This wallet is already backed by a provider wallet.');
+    }
+    if (wallet.status !== 'ACTIVE') throw conflict('wallet_inactive', 'Activate the wallet first.');
+    const provider = await this.reserveProviderWallet(userId, id, wallet.name, identity);
+    return this.prisma.wallet.update({
+      where: { id },
+      data: {
+        providerReference: provider.reference,
+        providerWalletId: provider.providerWalletId,
+        providerAccounts: provider.accounts as unknown as object,
+      },
     });
   }
 

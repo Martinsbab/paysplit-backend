@@ -16,6 +16,9 @@ import {
   type PaymentTransferResult,
   type ProviderTransferStatus,
   type ResolvedBankAccount,
+  type WalletEntry,
+  type WalletCreditResult,
+  type CreditWalletInput,
 } from './types.js';
 
 interface HePaidEnvelope<T> {
@@ -46,6 +49,10 @@ export class HePaidAdapter implements PaymentProvider {
 
   get configured(): boolean {
     return this.config.hepaidSecretKey.length > 0;
+  }
+
+  get testMode(): boolean {
+    return this.config.hepaidSecretKey.startsWith('hp_test_');
   }
 
   private async request<T>(
@@ -302,6 +309,64 @@ export class HePaidAdapter implements PaymentProvider {
     };
   }
 
+  async listWalletEntries(walletReference: string, page = 1, pageSize = 50): Promise<WalletEntry[]> {
+    interface EntryDto {
+      id: string;
+      type: string;
+      status?: string;
+      amount: number;
+      fee?: number;
+      reference?: string | null;
+      createdAt: string;
+      sender?: { accountName?: string; accountNumber?: string; bankCode?: string } | null;
+    }
+    const data = await this.request<{ items: EntryDto[] }>(
+      'GET',
+      `/v1/wallets/${encodeURIComponent(walletReference)}/transactions`,
+      { query: { page: String(page), pageSize: String(pageSize) } },
+    );
+    return (data.items ?? []).map((e) => ({
+      id: e.id,
+      type: e.type,
+      status: e.status,
+      amount: parseHePaidSignedMinorUnits(e.amount, 'amount'),
+      fee: parseHePaidSignedMinorUnits(e.fee ?? 0, 'fee'),
+      reference: e.reference ?? undefined,
+      createdAt: e.createdAt,
+      sender: e.sender ?? undefined,
+    }));
+  }
+
+  async getWalletCredit(reference: string): Promise<WalletCreditResult | null> {
+    try {
+      const data = await this.request<WalletCreditDto>(
+        'GET',
+        `/v1/wallet-credits/${encodeURIComponent(reference)}`,
+      );
+      return mapWalletCredit(data);
+    } catch (err) {
+      if (err instanceof ProviderApiError && err.httpStatus === 404) return null;
+      throw err;
+    }
+  }
+
+  async creditWallet(input: CreditWalletInput): Promise<WalletCreditResult> {
+    const body: Record<string, unknown> = {
+      reference: input.reference,
+      amount: Number(input.amount),
+      currency: input.currency,
+      narration: input.narration,
+      metadata: input.metadata ?? null,
+    };
+    if (input.sourceWalletReference) body.sourceWalletReference = input.sourceWalletReference;
+    const data = await this.request<WalletCreditDto>(
+      'POST',
+      `/v1/wallets/${encodeURIComponent(input.walletReference)}/credits`,
+      { body, idempotencyKey: input.idempotencyKey },
+    );
+    return mapWalletCredit(data);
+  }
+
   /**
    * HePaid-Signature: t=<unix seconds>,v1=<hex hmac-sha256 of "{t}.{raw body}">
    * The key is the full endpoint secret, including the whsec_ prefix.
@@ -329,4 +394,33 @@ export class HePaidAdapter implements PaymentProvider {
     const toleranceSeconds = 300;
     return Math.abs(Date.now() / 1000 - Number(t)) <= toleranceSeconds;
   }
+}
+
+interface WalletCreditDto {
+  id: string;
+  reference: string;
+  wallet: string;
+  sourceWallet?: string | null;
+  amount: number;
+  currency: string;
+  createdAt: string;
+}
+
+function mapWalletCredit(d: WalletCreditDto): WalletCreditResult {
+  return {
+    id: d.id,
+    reference: d.reference,
+    walletReference: d.wallet,
+    sourceWalletReference: d.sourceWallet ?? undefined,
+    amount: parseHePaidMinorUnits(d.amount, 'amount'),
+    currency: d.currency ?? 'NGN',
+    createdAt: d.createdAt,
+  };
+}
+
+function parseHePaidSignedMinorUnits(value: unknown, field: string): bigint {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new HePaidPayloadError(`HePaid field "${field}" must be an integer in minor units.`);
+  }
+  return BigInt(value);
 }
